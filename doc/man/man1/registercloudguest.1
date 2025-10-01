@@ -97,6 +97,19 @@ Delay the start of the registration by the given number of seconds.
 .B \-\-debug
 Debug mode, increase verbosity of logfile information.
 .TP
+.B \-\-git
+Use git for content management. In this mode a git repo is initialized
+for the /etc directory of the system. All files modified and/or produced
+by the registration client will be managed via the git content manager
+and the registration process runs in a context manager to allow for
+seamless cleanup in case of errors. As files are known to git in this
+mode. Also the user initiated cleanup or force registration will make
+use of the content manager to restore data to is original state. As a
+user there is also the opportunity to watch the changes done by the
+registration client via the git utility. As we can't force git to
+become part of the system, this mode is fully optional and requires
+the installation of the git package prior use.
+.TP
 .BR \-e ", " \-\-email " \fIemail\fR"
 The e-mail address associated with a subscription in SCC. This option
 requires the
