@@ -10,7 +10,7 @@ from urllib.parse import ParseResult
 
 from pytest import raises, fixture
 from types import SimpleNamespace
-from unittest.mock import patch, Mock, mock_open
+from unittest.mock import patch, Mock, call, mock_open
 
 from tempfile import NamedTemporaryFile
 from cloudregister.smt import SMT  # noqa
@@ -1136,6 +1136,7 @@ class TestRegisterCloudGuest:
         assert 'No products installed on system' in self._caplog.text
         assert sys_exit.value.code == 1
 
+    @patch('os.unlink')
     @patch('cloudregister.registerutils.set_proxy')
     @patch('cloudregister.registerutils.import_smt_cert')
     @patch('cloudregister.registerutils.get_installed_products')
@@ -1166,8 +1167,18 @@ class TestRegisterCloudGuest:
     @patch('time.sleep')
     @patch('cloudregister.registerutils.get_config')
     @patch('cloudregister.registercloudguest.cleanup')
+    @patch('cloudregister.registerutils.register_product')
+    @patch('cloudregister.registerutils.deregister_non_free_extensions')
+    @patch('cloudregister.registerutils.deregister_from_update_infrastructure')
+    @patch('cloudregister.registerutils.deregister_from_SCC')
+    @patch('cloudregister.registerutils.clean_cache')
     def test_register_cloud_guest_force_reg_cert_import_failed(
         self,
+        mock_clean_cache,
+        mock_deregister_from_SCC,
+        mock_deregister_from_update_infrastructure,
+        mock_deregister_non_free_extensions,
+        mock_register_product,
         mock_cleanup,
         mock_get_config,
         mock_time_sleep,
@@ -1198,6 +1209,7 @@ class TestRegisterCloudGuest:
         mock_get_installed_products,
         mock_import_smt_cert,
         mock_set_proxy,
+        mock_os_unlink,
     ):
         smt_data_ipv46 = dedent(
             '''\
@@ -1247,6 +1259,14 @@ class TestRegisterCloudGuest:
                 ):
                     register_cloud_guest.main(fake_args)
         assert sys_exit.value.code == 1
+        # the update server without certificate is skipped, no
+        # registration is attempted
+        assert not mock_register_product.called
+        assert (
+            'Importing the certificate of 1.2.3.5|None failed, skipping it'
+            in self._caplog.text
+        )
+        assert 'Registration failed(baseproduct)' in self._caplog.text
 
     @patch('os.unlink')
     @patch('cloudregister.registerutils.set_proxy')
@@ -2445,7 +2465,7 @@ class TestRegisterCloudGuest:
         assert '-r ADDITIONAL REGCODE' in self._caplog.text
 
     @patch('cloudregister.registerutils.set_proxy')
-    @patch('cloudregister.registercloudguest.get_responding_update_server')
+    @patch('cloudregister.registercloudguest.get_responding_update_servers')
     @patch('cloudregister.registerutils.is_registration_supported')
     @patch('cloudregister.registerutils.fetch_smt_data')
     @patch('cloudregister.registercloudguest.urllib.parse.urlparse')
@@ -2536,7 +2556,7 @@ class TestRegisterCloudGuest:
         mock_urlparse,
         mock_fetch_smt_data,
         mock_is_reg_supported,
-        mock_get_responding_update_server,
+        mock_get_responding_update_servers,
         mock_set_proxy,
     ):
         mock_set_proxy.return_value = False
@@ -2659,6 +2679,8 @@ class TestRegisterCloudGuest:
             query='highlight=params',
             fragment='url-parsing',
         )
+        registration_target = Mock()
+        mock_get_responding_update_servers.return_value = [registration_target]
         with raises(SystemExit) as sys_exit:
             with patch('builtins.open', mock_open()):
                 with tempfile.TemporaryDirectory(suffix='foo') as tdir:
@@ -2672,6 +2694,7 @@ class TestRegisterCloudGuest:
             'Region change detected, registering to new servers'
             in self._caplog.text
         )
+        mock_get_responding_update_servers.assert_called_once()
 
     @patch('cloudregister.registerutils.register_product')
     def test_register_modules(self, mock_register_product):
@@ -2959,11 +2982,43 @@ class TestRegisterCloudGuest:
         assert register_cloud_guest.setup_registry(smt_server) is True
         assert not mock_set_registries_conf_docker.called
 
-    def test_get_responding_update_server_error(self):
+    def test_get_responding_update_servers_error(self):
         with raises(SystemExit) as sys_exit:
-            assert register_cloud_guest.get_responding_update_server([])
+            assert register_cloud_guest.get_responding_update_servers([])
         assert sys_exit.value.code == 1
         assert 'No response from: []' in self._caplog.text
+
+    @staticmethod
+    def _mock_update_server(ipv4, ipv6, responsive):
+        smt_server = Mock()
+        smt_server.get_ipv4.return_value = ipv4
+        smt_server.get_ipv6.return_value = ipv6
+        smt_server.is_responsive.return_value = responsive
+        return smt_server
+
+    def test_get_responding_update_servers(self):
+        failed = self._mock_update_server('1.1.1.1', 'fc00::1', False)
+        first_responding = self._mock_update_server('2.2.2.2', 'fc00::2', True)
+        next_responding = self._mock_update_server('3.3.3.3', 'fc00::3', True)
+        # all servers are tested, the responding ones are returned
+        # in the given order
+        assert register_cloud_guest.get_responding_update_servers(
+            [failed, first_responding, next_responding]
+        ) == [first_responding, next_responding]
+
+    def test_get_responding_update_servers_none_responding(self):
+        with raises(SystemExit) as sys_exit:
+            register_cloud_guest.get_responding_update_servers(
+                [
+                    self._mock_update_server('1.1.1.1', 'fc00::1', False),
+                    self._mock_update_server('2.2.2.2', None, False),
+                ]
+            )
+        assert sys_exit.value.code == 1
+        assert (
+            "No response from: [('1.1.1.1', 'fc00::1'), ('2.2.2.2', None)]"
+            in self._caplog.text
+        )
 
     @patch('cloudregister.registerutils.get_product_tree')
     def test_setup_ltss_registration_no_product(self, mock_get_product_tree):
@@ -3131,6 +3186,8 @@ class TestRegisterCloudGuest:
         assert 'LTSS registration failed' in self._caplog.text
         assert 'is wrong' in self._caplog.text
 
+    @patch('cloudregister.registerutils.import_smt_cert')
+    @patch('cloudregister.registerutils.set_as_current_smt')
     @patch('cloudregister.registerutils.write_instance_data')
     @patch('cloudregister.registerutils.register_product')
     @patch('cloudregister.registerutils.add_hosts_entry')
@@ -3153,51 +3210,291 @@ class TestRegisterCloudGuest:
         mock_add_hosts_entry,
         mock_register_product,
         mock_write_instance_data,
+        mock_set_as_current_smt,
+        mock_import_smt_cert,
     ):
+        mock_import_smt_cert.return_value = True
         prod_reg = Mock()
         prod_reg.returncode = 0
         prod_reg.output = 'zypper output'
         mock_register_product.return_value = prod_reg
-        registration_target = Mock()
         instance_data_filepath = 'some'
         commandline_args = Mock()
-        region_smt_servers = [Mock(), Mock()]
-        # Test success case
+        responding_smt_servers = [Mock(), Mock()]
+        # Test success case, the first update server is setup and
+        # registered with
         registered_target, returncode = (
             register_cloud_guest.register_base_product(
-                registration_target,
                 instance_data_filepath,
                 commandline_args,
-                region_smt_servers,
+                responding_smt_servers,
             )
         )
-        assert registered_target == registration_target
+        assert registered_target == responding_smt_servers[0]
         assert returncode == 0
         assert 'Baseproduct registration complete' in self._caplog.text
         mock_clear_new_registration_flag.assert_called_once_with()
         mock_set_rmt_as_scc_proxy_flag.assert_called_once_with()
+        mock_import_smt_cert.assert_called_once_with(responding_smt_servers[0])
+        mock_set_as_current_smt.assert_called_once_with(
+            responding_smt_servers[0]
+        )
 
         # Test error case
+        mock_import_smt_cert.reset_mock()
+        mock_set_as_current_smt.reset_mock()
         prod_reg.returncode = 1
         # The failure is handed to the caller, the method does not exit
         registered_target, returncode = (
             register_cloud_guest.register_base_product(
-                registration_target,
                 instance_data_filepath,
                 commandline_args,
-                region_smt_servers,
+                responding_smt_servers,
             )
         )
         assert returncode == 1
         assert 'Baseproduct registration failed' in self._caplog.text
         # the update server the registration was attempted with last
-        assert registered_target == region_smt_servers[0]
+        assert registered_target == responding_smt_servers[1]
         # cleanup happened once, when the registration switched over to
         # the sibling update server. The cleanup for the final failure
         # is up to the caller
         mock_deregister_non_free_extensions.assert_called_once_with()
         mock_deregister_from_update_infrastructure.assert_called_once_with()
         mock_deregister_from_SCC.assert_called_once_with()
+        # every update server is setup before its attempt
+        assert mock_import_smt_cert.call_args_list == [
+            call(responding_smt_servers[0]),
+            call(responding_smt_servers[1]),
+        ]
+        assert mock_set_as_current_smt.call_args_list == [
+            call(responding_smt_servers[0]),
+            call(responding_smt_servers[1]),
+        ]
+        # the registration state, including the instance data, is kept
+        # for the attempt with the sibling
+        assert not mock_clean_cache.called
+        assert not mock_write_instance_data.called
+        assert [
+            registration_call.kwargs['instance_data_filepath']
+            for registration_call in mock_register_product.call_args_list[1:]
+        ] == ['some', 'some']
+        # the output of every failed attempt is logged
+        assert self._caplog.text.count('zypper output') == 2
+
+    @staticmethod
+    def _update_server(ipv4):
+        update_server = Mock()
+        update_server.get_ipv4.return_value = ipv4
+        update_server.get_ipv6.return_value = None
+        update_server.get_domain_name.return_value = 'susecloud.net'
+        return update_server
+
+    @staticmethod
+    def _attempted_update_servers(mock_register_product):
+        return [
+            registration_call.kwargs['registration_target']
+            for registration_call in mock_register_product.call_args_list
+        ]
+
+    @patch('cloudregister.registerutils.import_smt_cert')
+    @patch('cloudregister.registerutils.set_as_current_smt')
+    @patch('cloudregister.registerutils.write_instance_data')
+    @patch('cloudregister.registerutils.register_product')
+    @patch('cloudregister.registerutils.add_hosts_entry')
+    @patch('cloudregister.registerutils.clean_cache')
+    @patch('cloudregister.registerutils.deregister_non_free_extensions')
+    @patch('cloudregister.registerutils.deregister_from_update_infrastructure')
+    @patch('cloudregister.registerutils.deregister_from_SCC')
+    @patch('cloudregister.registerutils.clean_hosts_file')
+    @patch('cloudregister.registerutils.clear_new_registration_flag')
+    @patch('cloudregister.registerutils.set_rmt_as_scc_proxy_flag')
+    def test_register_base_product_attempts_every_server_once(
+        self,
+        mock_set_rmt_as_scc_proxy_flag,
+        mock_clear_new_registration_flag,
+        mock_clean_hosts_file,
+        mock_deregister_from_SCC,
+        mock_deregister_from_update_infrastructure,
+        mock_deregister_non_free_extensions,
+        mock_clean_cache,
+        mock_add_hosts_entry,
+        mock_register_product,
+        mock_write_instance_data,
+        mock_set_as_current_smt,
+        mock_import_smt_cert,
+    ):
+        mock_import_smt_cert.return_value = True
+        mock_register_product.return_value = Mock(
+            returncode=1, output='zypper output'
+        )
+        commandline_args = Mock()
+        a, b, c = [
+            self._update_server(ipv4)
+            for ipv4 in ('1.1.1.1', '2.2.2.2', '3.3.3.3')
+        ]
+        for responding_smt_servers, attempted in [
+            # the update servers are attempted from start to end
+            ([a, b, c], [a, b, c]),
+            ([b, a, c], [b, a, c]),
+            # a single update server is attempted once, it is not
+            # attempted forever
+            ([a], [a]),
+        ]:
+            mock_register_product.reset_mock()
+            registered_target, returncode = (
+                register_cloud_guest.register_base_product(
+                    'some',
+                    commandline_args,
+                    responding_smt_servers,
+                )
+            )
+            assert returncode == 1
+            assert (
+                self._attempted_update_servers(mock_register_product)
+                == attempted
+            )
+            assert registered_target == attempted[-1]
+
+        # the attempts end with the first successful registration
+        mock_register_product.reset_mock()
+        mock_register_product.side_effect = [
+            Mock(returncode=1, output='zypper output'),
+            Mock(returncode=0, output='zypper output'),
+        ]
+        registered_target, returncode = (
+            register_cloud_guest.register_base_product(
+                'some', commandline_args, [a, b, c]
+            )
+        )
+        assert returncode == 0
+        assert registered_target == b
+        assert self._attempted_update_servers(mock_register_product) == [a, b]
+
+    @patch('cloudregister.registerutils.import_smt_cert')
+    @patch('cloudregister.registerutils.set_as_current_smt')
+    @patch('cloudregister.registerutils.register_product')
+    @patch('cloudregister.registerutils.add_hosts_entry')
+    @patch('cloudregister.registerutils.deregister_non_free_extensions')
+    @patch('cloudregister.registerutils.deregister_from_update_infrastructure')
+    @patch('cloudregister.registerutils.deregister_from_SCC')
+    @patch('cloudregister.registerutils.clean_hosts_file')
+    @patch('cloudregister.registerutils.clear_new_registration_flag')
+    def test_register_base_product_sibling_cert_import_failed(
+        self,
+        mock_clear_new_registration_flag,
+        mock_clean_hosts_file,
+        mock_deregister_from_SCC,
+        mock_deregister_from_update_infrastructure,
+        mock_deregister_non_free_extensions,
+        mock_add_hosts_entry,
+        mock_register_product,
+        mock_set_as_current_smt,
+        mock_import_smt_cert,
+    ):
+        a, b, c = [
+            self._update_server(ipv4)
+            for ipv4 in ('1.1.1.1', '2.2.2.2', '3.3.3.3')
+        ]
+        mock_import_smt_cert.side_effect = lambda server: server is not b
+        mock_register_product.side_effect = [
+            Mock(returncode=1, output='zypper output'),
+            Mock(returncode=0, output='zypper output'),
+        ]
+        registered_target, returncode = (
+            register_cloud_guest.register_base_product(
+                'some', Mock(email=None, reg_code=None), [a, b, c]
+            )
+        )
+        # the update server without certificate is skipped, it does
+        # not become the current update server
+        assert returncode == 0
+        assert registered_target == c
+        assert self._attempted_update_servers(mock_register_product) == [a, c]
+        assert mock_set_as_current_smt.call_args_list == [call(a), call(c)]
+        assert (
+            'Importing the certificate of 2.2.2.2|None failed, skipping it'
+            in self._caplog.text
+        )
+        # the failed attempt with a was cleaned up once
+        mock_deregister_from_SCC.assert_called_once_with()
+        mock_clean_hosts_file.assert_called_once_with('susecloud.net')
+
+        # the first update server is skipped as well, the attempts
+        # continue with the next update server
+        mock_register_product.reset_mock()
+        mock_set_as_current_smt.reset_mock()
+        mock_register_product.side_effect = [
+            Mock(returncode=0, output='zypper output'),
+        ]
+        registered_target, returncode = (
+            register_cloud_guest.register_base_product(
+                'some', Mock(email=None, reg_code=None), [b, c]
+            )
+        )
+        assert returncode == 0
+        assert registered_target == c
+        assert self._attempted_update_servers(mock_register_product) == [c]
+        mock_set_as_current_smt.assert_called_once_with(c)
+
+        # no update server can be setup, the registration fails without
+        # an attempt and the first update server is returned
+        mock_register_product.reset_mock()
+        registered_target, returncode = (
+            register_cloud_guest.register_base_product(
+                'some', Mock(email=None, reg_code=None), [b]
+            )
+        )
+        assert returncode == 1
+        assert registered_target == b
+        assert not mock_register_product.called
+
+    @patch('cloudregister.registerutils.import_smt_cert')
+    @patch('cloudregister.registerutils.set_as_current_smt')
+    @patch('cloudregister.registerutils.write_instance_data')
+    @patch('cloudregister.registerutils.register_product')
+    @patch('cloudregister.registerutils.add_hosts_entry')
+    @patch('cloudregister.registerutils.clean_cache')
+    @patch('cloudregister.registerutils.deregister_non_free_extensions')
+    @patch('cloudregister.registerutils.deregister_from_update_infrastructure')
+    @patch('cloudregister.registerutils.deregister_from_SCC')
+    @patch('cloudregister.registerutils.clean_hosts_file')
+    @patch('cloudregister.registerutils.clear_new_registration_flag')
+    @patch('cloudregister.registerutils.set_rmt_as_scc_proxy_flag')
+    def test_register_base_product_invalid_regcode(
+        self,
+        mock_set_rmt_as_scc_proxy_flag,
+        mock_clear_new_registration_flag,
+        mock_clean_hosts_file,
+        mock_deregister_from_SCC,
+        mock_deregister_from_update_infrastructure,
+        mock_deregister_non_free_extensions,
+        mock_clean_cache,
+        mock_add_hosts_entry,
+        mock_register_product,
+        mock_write_instance_data,
+        mock_set_as_current_smt,
+        mock_import_smt_cert,
+    ):
+        mock_import_smt_cert.return_value = True
+        # An invalid registration code fails with every update server,
+        # the siblings are not attempted
+        mock_register_product.return_value = Mock(
+            returncode=register_cloud_guest.SERVER_GENERAL_ERROR,
+            output='Unknown Registration Code.',
+        )
+        commandline_args = Mock(reg_code='bogus')
+        a, b = [self._update_server(ipv4) for ipv4 in ('1.1.1.1', '2.2.2.2')]
+        registered_target, returncode = (
+            register_cloud_guest.register_base_product(
+                'some', commandline_args, [a, b]
+            )
+        )
+        assert returncode == register_cloud_guest.SERVER_GENERAL_ERROR
+        assert registered_target == a
+        assert self._attempted_update_servers(mock_register_product) == [a]
+        assert 'Unknown Registration Code.' in self._caplog.text
+        mock_deregister_from_SCC.assert_not_called()
 
     @patch('cloudregister.registerutils.deregister_non_free_extensions')
     @patch('cloudregister.registerutils.deregister_from_update_infrastructure')
