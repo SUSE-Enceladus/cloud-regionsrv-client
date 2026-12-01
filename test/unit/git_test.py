@@ -4,7 +4,10 @@ import subprocess
 from unittest.mock import patch
 from pytest import raises, fixture
 
+from lxml import etree
+
 from cloudregister.logger import Logger
+from cloudregister.smt import SMT
 import cloudregister.git as git_module
 from cloudregister.git import Git, managed_file_type
 from cloudregister.exceptions import (
@@ -482,6 +485,35 @@ class TestGit:
             if command[0] == 'restorecon'
         ]
         assert os.path.isdir(self._path('zypp/credentials.d'))
+
+    def test_update_server_certificates(self):
+        # the certificates written by the update server are managed
+        anchors = self._path('pki/trust/anchors')
+        os.makedirs(anchors)
+        update_server = SMT(
+            etree.fromstring(
+                '<smtInfo fingerprint="00:11:22:33" '
+                'SMTserverIP="192.168.1.1" SMTserverIPv6="fc00::1" '
+                'SMTserverName="smt.example.com" region="r"/>'
+            )
+        )
+        certificates = [
+            os.path.join(anchors, 'registration_server_192_168_1_1.pem'),
+            os.path.join(anchors, 'registration_server_fc00__1.pem'),
+        ]
+        with patch.object(SMT, 'get_cert', return_value='certificate'):
+            # a failed run removes the certificates
+            with Git(self.managed_dir) as git:
+                assert update_server.write_cert(anchors, git) == 1
+                assert all(os.path.exists(cert) for cert in certificates)
+            assert not any(os.path.exists(cert) for cert in certificates)
+            # the cleanup removes the certificates of a registration
+            with Git(self.managed_dir) as git:
+                update_server.write_cert(anchors, git)
+                git.done()
+        assert all(os.path.exists(cert) for cert in certificates)
+        Git(self.managed_dir).cleanup()
+        assert not any(os.path.exists(cert) for cert in certificates)
 
     def test_restore_directories_without_record(self):
         git = Git(self.managed_dir)

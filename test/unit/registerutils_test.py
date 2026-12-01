@@ -2736,6 +2736,10 @@ class TestRegisterUtils:
 
         update_server = SMT(etree.fromstring(smt_data_ipv46))
         assert utils.import_smt_cert(update_server) == 1
+        # the certificate files are managed by the content manager
+        mock_write_cert.assert_called_once_with(
+            '/etc/pki/trust/anchors', utils.etc_content
+        )
         assert (
             'SMT certificate imported, but "foo/certifi/foo.pem" exist'
             in self._caplog.text

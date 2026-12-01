@@ -207,6 +207,9 @@ def cleanup(etc_content=None, var_cache_cloudregister_content=None):
             utils.deregister_from_SCC()
             etc_content.done()
             etc_content.cleanup(with_patch=False)
+            # the update server certificates are removed from the
+            # anchors, update the trust store accordingly
+            utils.update_ca_chain(['update-ca-certificates'])
         if var_cache_cloudregister_content:
             var_cache_cloudregister_content.done()
             var_cache_cloudregister_content.cleanup()
@@ -232,6 +235,9 @@ def reset(etc_content=None, var_cache_cloudregister_content=None):
         utils.deregister_from_SCC()
         if etc_content:
             etc_content.reset(with_patch=False)
+            # the update server certificates are removed from the
+            # anchors, update the trust store accordingly
+            utils.update_ca_chain(['update-ca-certificates'])
         if var_cache_cloudregister_content:
             var_cache_cloudregister_content.reset()
     else:

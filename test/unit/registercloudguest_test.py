@@ -3541,6 +3541,7 @@ class TestRegisterCloudGuest:
         assert 'Unknown Registration Code.' in self._caplog.text
         mock_deregister_from_SCC.assert_not_called()
 
+    @patch('cloudregister.registerutils.update_ca_chain')
     @patch('cloudregister.registerutils.deregister_non_free_extensions')
     @patch('cloudregister.registerutils.deregister_from_update_infrastructure')
     @patch('cloudregister.registerutils.deregister_from_SCC')
@@ -3553,6 +3554,7 @@ class TestRegisterCloudGuest:
         mock_deregister_from_SCC,
         mock_deregister_from_update_infrastructure,
         mock_deregister_non_free_extensions,
+        mock_update_ca_chain,
     ):
         etc_content = Mock()
         var_cache_cloudregister_content = Mock()
@@ -3566,11 +3568,16 @@ class TestRegisterCloudGuest:
         etc_content.preserve_local_changes.assert_called_once_with()
         etc_content.cleanup.assert_called_once_with(with_patch=False)
         var_cache_cloudregister_content.cleanup.assert_called_once_with()
+        # the trust store is updated for the removed certificates
+        mock_update_ca_chain.assert_called_once_with(['update-ca-certificates'])
 
         # cleanup standard style
+        mock_update_ca_chain.reset_mock()
         register_cloud_guest.cleanup()
         mock_clean_all_standard.assert_called_once_with()
+        mock_update_ca_chain.assert_not_called()
 
+    @patch('cloudregister.registerutils.update_ca_chain')
     @patch('cloudregister.registerutils.deregister_non_free_extensions')
     @patch('cloudregister.registerutils.deregister_from_update_infrastructure')
     @patch('cloudregister.registerutils.deregister_from_SCC')
@@ -3581,11 +3588,13 @@ class TestRegisterCloudGuest:
         mock_deregister_from_SCC,
         mock_deregister_from_update_infrastructure,
         mock_deregister_non_free_extensions,
+        mock_update_ca_chain,
     ):
         # without content manager the standard cleanup is used
         register_cloud_guest.reset()
         mock_clean_all_standard.assert_called_once_with()
         mock_deregister_from_SCC.assert_not_called()
+        mock_update_ca_chain.assert_not_called()
         # with content manager(git) the system is deregistered and
         # the files are restored by the content manager
         mock_clean_all_standard.reset_mock()
@@ -3599,6 +3608,8 @@ class TestRegisterCloudGuest:
         etc_content.preserve_local_changes.assert_called_once_with()
         etc_content.reset.assert_called_once_with(with_patch=False)
         var_cache_cloudregister_content.reset.assert_called_once_with()
+        # the trust store is updated for the removed certificates
+        mock_update_ca_chain.assert_called_once_with(['update-ca-certificates'])
         mock_deregister_from_SCC.reset_mock()
         register_cloud_guest.reset(etc_content)
         mock_deregister_from_SCC.assert_called_once_with()

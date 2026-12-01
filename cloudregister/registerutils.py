@@ -1973,7 +1973,7 @@ def https_only(config):
 def import_smt_cert(smt):
     """Import the SMT certificate for the given server"""
     try:
-        cert_written = smt.write_cert(KEY_CHAIN)
+        cert_written = smt.write_cert(KEY_CHAIN, etc_content)
     except Exception as err:
         log.error('Could not write certificate: {}'.format(err))
         return None
