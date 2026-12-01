@@ -32,6 +32,12 @@ ZYPP_SERVICES = '/etc/zypp/services.d'
 # var content
 OLD_REGISTRATION_DATA_DIR = '/var/lib/cloudregister'
 REGISTRATION_DATA_DIR = '/var/cache/cloudregister'
+# git content management, the git directories are kept outside of the
+# managed directories and are accessible to root only, see Git
+GIT_CONTENT_DIR = '/var/lib/cloudregister/git'
+# location of patch files with changes to managed files not done by
+# the registration client, see Git
+GIT_PATCH_DIR = '/var/tmp'
 
 # constants
 AVAILABLE_SMT_SERVER_DATA_FILE_NAME = 'availableSMTInfo_%s.obj'

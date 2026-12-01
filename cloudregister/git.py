@@ -12,19 +12,17 @@
 # License along with this library.
 #
 import os
+import json
 import shutil
-import pathlib
+import tempfile
 from collections import namedtuple
 
 from cloudregister.logger import Logger
-from cloudregister.registerutils import (
-    exec_subprocess,
-    clean_all_standard,
-)
+from cloudregister.registerutils import exec_subprocess
 from cloudregister.defaults import Defaults
 from cloudregister.defaults import (
-    REGISTERED_SMT_SERVER_DATA_FILE_NAME,
-    REGISTRATION_DATA_DIR,
+    GIT_CONTENT_DIR,
+    GIT_PATCH_DIR,
 )
 from cloudregister.exceptions import (
     CloudRegisterPathError,
@@ -34,186 +32,311 @@ from cloudregister.exceptions import (
 
 log = Logger.get_logger()
 
-managed_file_type = namedtuple('managed_file_type', ['new', 'done'])
+# new: the file did not exist before it was managed
+# done: the file is fully processed, see Git.done
+# restore_point: commit with the content the file had when it was
+#     managed, None for new files
+managed_file_type = namedtuple(
+    'managed_file_type', ['new', 'done', 'restore_point']
+)
+
+# branch with the state of the managed files prior registration
+ORIGIN_BRANCH = 'main'
+
+# branch with the state of the managed files after registration
+WORK_BRANCH = 'registercloudguest'
 
 
 class Git:
     """
     Use git for content management of data changed by cloudregister
+
+    The git directory is kept outside of the managed directory below
+    GIT_CONTENT_DIR, which is accessible to root only. This way an
+    existing git repository in the managed directory, e.g from
+    etckeeper, is not touched, and the copies of the managed files,
+    which include credentials, are not readable for other users.
+
+    The origin branch keeps the state of the managed files prior
+    registration, the work branch the state after registration.
+    A run of the registration client changes the managed files
+    in the context of an instance of this class:
+
+    * Files marked as done are committed to the work branch when
+      the context ends
+    * Files not marked as done, e.g because the registration
+      failed, are restored to the state they had at the start of
+      the run, see _rollback
+    * cleanup restores the state prior registration and removes
+      the git directory
     """
 
     def __init__(self, directory):
         self.cleanup_called = False
-        self.managed_dir = directory
-        self.managed_dir_git = os.path.normpath(
-            os.sep.join([directory, '.git'])
-        )
-        self.managed_dir_gitignore = os.path.normpath(
-            os.sep.join([directory, '.gitignore'])
+        self.created = False
+        self.managed_dir = os.path.normpath(directory)
+        self.managed_dir_git = Git.get_git_dir(self.managed_dir)
+        self.directories_file = os.sep.join(
+            [self.managed_dir_git, 'cloudregister-directories.json']
         )
         self.managed_files = {}
-        registration_smt_cache_file_name = os.path.normpath(
-            os.sep.join(
-                [REGISTRATION_DATA_DIR, REGISTERED_SMT_SERVER_DATA_FILE_NAME]
-            )
-        )
         self.git_cmd = [
             'git',
-            '--work-tree',
-            self.managed_dir,
             '--git-dir',
             self.managed_dir_git,
+            '--work-tree',
+            self.managed_dir,
         ]
-        if not os.path.isdir(self.managed_dir_git) and os.path.isfile(
-            registration_smt_cache_file_name
-        ):
-            # The system is already registered but is not using the
-            # git content manager. The origin state is therefore
-            # dirty and needs to be cleaned up first with the
-            # standard cleanup code. From there the new git based
-            # content management can be established.
-            clean_all_standard()
-
-        failed = False
-        if not os.path.isdir(self.managed_dir_git):
-            # git cannot manage empty directories
-            # make sure there are none
-            _, error, failed = exec_subprocess(
-                [
-                    'find',
-                    self.managed_dir,
-                    '-type',
-                    'd',
-                    '-empty',
-                    '-exec',
-                    'touch',
-                    '{}/.gitignore',
-                    ';',
-                ]
-            )
-            if not failed:
-                _, error, failed = exec_subprocess(
-                    ['git', 'init', self.managed_dir]
-                )
-            if not failed:
-                _, error, failed = exec_subprocess(
-                    self.git_cmd
-                    + ['config', 'user.email', 'public-cloud-dev@susecloud.net']
-                )
-            if not failed:
-                _, error, failed = exec_subprocess(
-                    self.git_cmd + ['config', 'user.name', 'Public Cloud Team']
-                )
-            if not failed:
-                _, error, failed = exec_subprocess(
-                    self.git_cmd + ['checkout', '-b', 'main']
-                )
-            if not failed:
-                managed_system_files = Defaults.get_managed_files(
-                    self.managed_dir
-                )
-                if managed_system_files:
-                    _, error, failed = exec_subprocess(
-                        self.git_cmd + ['add'] + managed_system_files
-                    )
-            if not failed:
-                _, error, failed = exec_subprocess(
-                    self.git_cmd + ['commit', '--allow-empty', '-m', 'origin']
-                )
-        if not failed:
-            _, error, failed = exec_subprocess(
-                self.git_cmd + ['checkout', 'registercloudguest']
-            )
-            if failed:
-                _, error, failed = exec_subprocess(
-                    self.git_cmd + ['checkout', '-b', 'registercloudguest']
-                )
-        if failed:
+        if not shutil.which('git'):
             raise CloudRegisterGitError(
-                'Cannot init git at: {}: {}'.format(self.managed_dir, error)
+                'Content management requires git, please install git'
+            )
+        if not os.path.isdir(self.managed_dir):
+            raise CloudRegisterPathError(
+                'Managed directory {} does not exist'.format(self.managed_dir)
+            )
+        if not os.path.isdir(self.managed_dir_git):
+            self._create()
+        _, error, failed = self._git(['checkout', '-q', WORK_BRANCH])
+        if failed:
+            _, error, failed = self._git(['checkout', '-q', '-b', WORK_BRANCH])
+        if failed:
+            if self.created:
+                self._remove_repository()
+            raise CloudRegisterGitError(
+                'Cannot init git for {}: {}'.format(
+                    self.managed_dir, error.decode()
+                )
             )
 
     def __enter__(self):
         return self
 
-    def manage(self, filename):
-        if not self._is_managed(filename):
-            if not os.path.exists(filename):
-                self._manage_new(filename)
-            else:
-                self._manage_existing(filename)
+    def manage(self, filename, new=None):
+        """
+        Put the given file under content management before it is
+        changed. A file which does not exist yet, or which is
+        explicitly given as new, is removed on rollback and cleanup.
+        For an existing file its current content is kept for rollback
+        and cleanup
+        """
+        filename = os.path.normpath(filename)
+        if self._is_managed(filename):
+            return
+        if new is None:
+            new = not os.path.lexists(filename)
+        if new:
+            log.info('Manage new file: {}'.format(filename))
+            self.managed_files[filename] = managed_file_type(
+                new=True, done=False, restore_point=None
+            )
+        else:
+            self._manage_existing(filename)
 
     def done(self, lookup_filename=None):
         """
         Mark file as being fully processed, this excludes it from
-        the cleanup phase until explicitly requested via cleanup().
-        If no lookup_filename is given, all files known to the
-        instance will be marked as done
+        the rollback when the context ends. If no lookup_filename is
+        given, all files known to the instance will be marked as done
         """
         for filename, managed in self.managed_files.items():
-            if filename and lookup_filename != filename:
-                next
-            self.managed_files[filename] = managed_file_type(
-                new=managed.new, done=True
-            )
+            if lookup_filename and lookup_filename != filename:
+                continue
+            self.managed_files[filename] = managed._replace(done=True)
 
     def cleanup(self, with_patch=True):
         """
-        Track modifications not done by us in a patch file.
-        Next go back to the main origin and delete the branch,
-        followed by the deletion of the git itself.
+        Restore the state of the managed files prior registration
+        and delete the git directory. Changes to managed files not
+        done by the registration client are preserved in a patch file
         """
-        try:
-            self.cleanup_called = True
-            _, error, failed = exec_subprocess(
-                self.git_cmd + ['checkout', 'main']
+        self.cleanup_called = True
+        if with_patch:
+            self.preserve_local_changes()
+        _, error, failed = self._git(['checkout', '-q', '-f', ORIGIN_BRANCH])
+        if failed:
+            raise CloudRegisterGitError(
+                'Failed to restore {} to the state prior registration, '
+                'the git directory {} is kept: {}'.format(
+                    self.managed_dir, self.managed_dir_git, error.decode()
+                )
             )
-            if failed:
-                if with_patch:
-                    # There are local modifications not done by us
-                    # We preserve them as a patch file
-                    patch_file = '/var/tmp/cloudregister.patch'
-                    log.warning(
-                        'Changes detected in cloudregister managed files'
-                    )
-                    log.warning(
-                        'Please apply {} to not loose them'.format(patch_file)
-                    )
-                    exec_subprocess(
-                        self.git_cmd
-                        + [
-                            'diff',
-                            '--diff-filter=M',
-                            '--output={}'.format(patch_file),
-                        ]
-                    )
-                exec_subprocess(self.git_cmd + ['checkout', '.'])
-                exec_subprocess(self.git_cmd + ['checkout', 'main'])
-            exec_subprocess(
-                self.git_cmd + ['branch', '-D', 'registercloudguest']
-            )
-        finally:
-            shutil.rmtree(self.managed_dir_git)
-            pathlib.Path(self.managed_dir_gitignore).unlink(missing_ok=True)
+        self._restore_directories()
+        self._remove_repository()
 
-    def reset(self):
+    def reset(self, with_patch=True):
         """
-        Reset all local modifications and go back to the main
-        origin. Recreate the work branch registercloudguest
-        and switch to it
+        Restore the state of the managed files prior registration
+        and start a new work branch, the git directory is kept.
+        Changes to managed files not done by the registration client
+        are preserved in a patch file
         """
-        exec_subprocess(self.git_cmd + ['checkout', '.'])
-        exec_subprocess(self.git_cmd + ['checkout', 'main'])
-        exec_subprocess(self.git_cmd + ['branch', '-D', 'registercloudguest'])
-        exec_subprocess(self.git_cmd + ['checkout', '-b', 'registercloudguest'])
+        if with_patch:
+            self.preserve_local_changes()
+        for command in (
+            ['checkout', '-q', '-f', ORIGIN_BRANCH],
+            ['branch', '-D', WORK_BRANCH],
+            ['checkout', '-q', '-b', WORK_BRANCH],
+        ):
+            _, error, failed = self._git(command)
+            if failed:
+                raise CloudRegisterGitError(
+                    'Failed to reset {}: {}'.format(
+                        self.managed_dir, error.decode()
+                    )
+                )
+        self._restore_directories()
         self.managed_files = {}
 
     @staticmethod
+    def get_git_dir(directory):
+        """
+        Location of the git directory for the given managed directory
+        """
+        name = os.path.normpath(directory).strip(os.sep).replace(os.sep, '_')
+        return os.sep.join([GIT_CONTENT_DIR, name or 'root'])
+
+    @staticmethod
     def git_managed(directory):
-        return os.path.isdir('{}/.git'.format(directory))
+        return os.path.isdir(Git.get_git_dir(directory))
+
+    def _git(self, arguments, index_file=None):
+        command = self.git_cmd + arguments
+        if index_file:
+            command = ['env', 'GIT_INDEX_FILE={}'.format(index_file)] + command
+        return exec_subprocess(command)
+
+    def _head(self):
+        stdout, error, failed = self._git(['rev-parse', 'HEAD'])
+        if failed:
+            raise CloudRegisterGitError(
+                'Cannot read git HEAD for {}: {}'.format(
+                    self.managed_dir, error.decode()
+                )
+            )
+        return stdout.decode().strip()
+
+    def _create(self):
+        """
+        Create the git directory and commit the state of the managed
+        system files prior registration to the origin branch
+        """
+        log.info(
+            'Creating git content management for {}'.format(self.managed_dir)
+        )
+        try:
+            os.makedirs(GIT_CONTENT_DIR, mode=0o700, exist_ok=True)
+            # the copies of the managed files include credentials
+            os.chmod(GIT_CONTENT_DIR, 0o700)
+        except OSError as issue:
+            raise CloudRegisterPathError(
+                'Failed to create {}: {}'.format(GIT_CONTENT_DIR, issue)
+            )
+        self.created = True
+        failed = False
+        error = b''
+        for command in (
+            ['init', '-q', '--template='],
+            ['config', 'core.bare', 'false'],
+            ['config', 'user.email', 'public-cloud-dev@susecloud.net'],
+            ['config', 'user.name', 'Public Cloud Team'],
+            # don't use signing and hooks from the system or user setup
+            ['config', 'commit.gpgsign', 'false'],
+            ['config', 'core.hooksPath', '/dev/null'],
+            ['checkout', '-q', '-b', ORIGIN_BRANCH],
+        ):
+            if command[0] == 'init':
+                # the work tree is not used to create the repository
+                _, error, failed = exec_subprocess(
+                    ['git', '--git-dir', self.managed_dir_git] + command
+                )
+            else:
+                _, error, failed = self._git(command)
+            if failed:
+                break
+        if not failed:
+            self._record_directories()
+            managed_system_files = Defaults.get_managed_files(self.managed_dir)
+            if managed_system_files:
+                _, error, failed = self._git(['add'] + managed_system_files)
+        if not failed:
+            _, error, failed = self._git(
+                ['commit', '-q', '--no-verify', '--allow-empty', '-m', 'origin']
+            )
+        if failed:
+            self._remove_repository()
+            raise CloudRegisterGitError(
+                'Cannot init git for {}: {}'.format(
+                    self.managed_dir, error.decode()
+                )
+            )
+
+    def _record_directories(self):
+        """
+        Record the empty directories in the managed directory. git
+        deletes a directory when the last file in there is removed,
+        e.g on cleanup, such a directory is recreated from the record,
+        see _restore_directories
+        """
+        directories = []
+        for root, dirs, files in os.walk(self.managed_dir):
+            if not dirs and not files:
+                status = os.lstat(root)
+                directories.append(
+                    [
+                        root,
+                        status.st_mode & 0o7777,
+                        status.st_uid,
+                        status.st_gid,
+                    ]
+                )
+        with open(self.directories_file, 'w') as record:
+            json.dump(directories, record)
+
+    def _restore_directories(self):
+        """
+        Recreate the recorded directories which are missing
+        """
+        try:
+            with open(self.directories_file) as record:
+                directories = json.load(record)
+        except (OSError, ValueError) as issue:
+            log.warning('Cannot read directory record: {}'.format(issue))
+            return
+        for directory, mode, uid, gid in sorted(directories):
+            if not os.path.isdir(directory):
+                log.info('Recreating directory: {}'.format(directory))
+                os.makedirs(directory)
+                os.chmod(directory, mode)
+                os.chown(directory, uid, gid)
+
+    def _remove_repository(self):
+        shutil.rmtree(self.managed_dir_git, ignore_errors=True)
+
+    def preserve_local_changes(self):
+        """
+        Write changes to managed files which were done after their last
+        commit into a patch file. The changes were not done by the
+        registration client and are lost when the managed files are
+        restored. The patch is relative to the registered state
+        """
+        stdout, _, failed = self._git(['diff', '--diff-filter=M'])
+        if failed or not stdout:
+            return
+        patch_fd, patch_file = tempfile.mkstemp(
+            prefix='cloudregister-', suffix='.patch', dir=GIT_PATCH_DIR
+        )
+        with os.fdopen(patch_fd, 'wb') as patch:
+            patch.write(stdout)
+        log.warning('Changes detected in cloudregister managed files')
+        log.warning(
+            'The changes are preserved in {}, relative to the registered '
+            'state. Apply the changes again as needed to not lose '
+            'them'.format(patch_file)
+        )
 
     def _is_managed(self, filename):
-        if not filename.startswith(self.managed_dir):
+        if not filename.startswith(self.managed_dir + os.sep):
             raise CloudRegisterScopeError(
                 'Given filename {} is outside git scope dir: {}'.format(
                     filename, self.managed_dir
@@ -223,85 +346,141 @@ class Git:
             return True
         return False
 
-    def _manage_new(self, filename):
-        """
-        Commit a net new file to the git
-        """
-        failed = False
-        log.info('Manage new file: {}'.format(filename))
-        self.managed_files[filename] = managed_file_type(new=True, done=False)
-        try:
-            with open(filename, 'w'):
-                pass
-        except Exception as issue:
-            raise CloudRegisterPathError(
-                'Failed to create new file: {}'.format(issue)
-            )
-        if not failed:
-            stdout, stderr, failed = exec_subprocess(
-                self.git_cmd + ['add', filename]
-            )
-        if not failed:
-            stdout, stderr, failed = exec_subprocess(
-                self.git_cmd
-                + [
-                    'commit',
-                    '--allow-empty',
-                    '-m',
-                    'origin:{}'.format(filename),
-                ]
-            )
-        if failed:
-            raise CloudRegisterGitError(
-                'Failed to add managed file to git: {}:{}'.format(
-                    stdout, stderr
-                )
-            )
-
     def _manage_existing(self, filename):
         """
-        Commit an existing file as origin version to the git once
-        such that it can be restored
+        Keep the current content of an existing file for rollback and
+        cleanup. A file not yet known to git is added to the origin
+        branch too, such that cleanup restores it
         """
         log.info('Manage existing file: {}'.format(filename))
-        self.managed_files[filename] = managed_file_type(new=False, done=False)
+        relative_filename = os.path.relpath(filename, self.managed_dir)
         if self._known_to_git(filename):
             log.info('File {} already managed'.format(filename))
-            return
-        stdout, stderr, failed = exec_subprocess(
-            self.git_cmd + ['add', filename]
+        else:
+            self._commit_to_origin(relative_filename)
+            stdout, stderr, failed = self._git(['add', filename])
+            if not failed:
+                stdout, stderr, failed = self._git(
+                    [
+                        'commit',
+                        '-q',
+                        '--no-verify',
+                        '-m',
+                        'origin:{}'.format(filename),
+                    ]
+                )
+            if failed:
+                raise CloudRegisterGitError(
+                    'Failed to add managed file to git: {}:{}'.format(
+                        stdout.decode(), stderr.decode()
+                    )
+                )
+        self.managed_files[filename] = managed_file_type(
+            new=False, done=False, restore_point=self._head()
         )
+
+    def _commit_to_origin(self, relative_filename):
+        """
+        Commit the current content of the given file to the origin
+        branch, without changing the checked out work branch
+        """
+        index_file = os.sep.join([self.managed_dir_git, 'origin.index'])
+        failed = False
+        stdout = error = b''
+        for command in (
+            ['read-tree', ORIGIN_BRANCH],
+            ['update-index', '--add', '--', relative_filename],
+            ['write-tree'],
+        ):
+            stdout, error, failed = self._git(command, index_file=index_file)
+            if failed:
+                break
         if not failed:
-            stdout, stderr, failed = exec_subprocess(
-                self.git_cmd + ['commit', '-m', 'origin:{}'.format(filename)]
+            stdout, error, failed = self._git(
+                [
+                    'commit-tree',
+                    stdout.decode().strip(),
+                    '-p',
+                    ORIGIN_BRANCH,
+                    '-m',
+                    'origin:{}'.format(relative_filename),
+                ]
             )
+        if not failed:
+            _, error, failed = self._git(
+                [
+                    'update-ref',
+                    'refs/heads/{}'.format(ORIGIN_BRANCH),
+                    stdout.decode().strip(),
+                ]
+            )
+        if os.path.exists(index_file):
+            os.unlink(index_file)
         if failed:
             raise CloudRegisterGitError(
-                'Failed to add managed file to git: {}:{}'.format(
-                    stdout, stderr
+                'Failed to add {} to the origin state: {}'.format(
+                    relative_filename, error.decode()
                 )
             )
 
     def _known_to_git(self, filename):
-        _, _, failed = exec_subprocess(
-            self.git_cmd + ['ls-files', '--error-unmatch', filename]
-        )
+        _, _, failed = self._git(['ls-files', '--error-unmatch', filename])
         if not failed:
             return True
         return False
 
+    def _rollback(self, filenames):
+        """
+        Restore the given files to the state they had when they
+        were managed, new files are deleted
+        """
+        for filename in filenames:
+            managed = self.managed_files[filename]
+            log.info('Restoring managed file: {}'.format(filename))
+            if managed.new:
+                try:
+                    os.unlink(filename)
+                except FileNotFoundError:
+                    pass
+            else:
+                _, error, failed = self._git(
+                    ['checkout', '-q', managed.restore_point, '--', filename]
+                )
+                if failed:
+                    log.error(
+                        'Failed to restore {}: {}'.format(
+                            filename, error.decode()
+                        )
+                    )
+
     def _finalize(self):
         """
-        Cleanup context manager
+        Commit the files marked as done and restore the files not marked
+        as done to the state they had at the start of the run
         """
-        registration_success = True
+        done_files = []
+        pending_files = []
         for filename, managed in self.managed_files.items():
-            if not managed.done:
-                registration_success = False
-        if not registration_success:
-            self.cleanup(with_patch=False)
-        elif registration_success and self.managed_files:
-            exec_subprocess(self.git_cmd + ['commit', '-a', '-m', 'registered'])
+            if managed.done:
+                done_files.append(filename)
+            else:
+                pending_files.append(filename)
+        if pending_files:
+            self._rollback(pending_files)
+        if done_files:
+            stage_files = [
+                filename
+                for filename in done_files
+                if os.path.lexists(filename) or self._known_to_git(filename)
+            ]
+            if stage_files:
+                self._git(['add', '-A', '--'] + stage_files)
+                self._git(['commit', '-q', '--no-verify', '-m', 'registered'])
+        elif self.created:
+            # The repository was created for this run, but nothing
+            # was registered. Don't keep content management active
+            # for the next run
+            self._remove_repository()
 
     def __exit__(self, exc_type, exc_value, traceback):
         if not self.cleanup_called:

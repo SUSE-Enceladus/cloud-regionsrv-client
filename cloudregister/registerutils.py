@@ -34,7 +34,6 @@ import toml
 import yaml
 import uuid
 
-from unittest.mock import Mock
 from collections import namedtuple
 from lxml import etree
 from pathlib import Path
@@ -74,8 +73,24 @@ requests.packages.urllib3.disable_warnings(
 
 log = Logger.get_logger()
 
-etc_content = Mock()
-var_cache_cloudregister_content = Mock()
+
+class NoContentManager:
+    """
+    Content manager used without git content management, see
+    cloudregister.git.Git. Files are not managed
+    """
+
+    def manage(self, filename, new=None):
+        pass
+
+    def done(self, lookup_filename=None):
+        pass
+
+
+# Content managers for the files changed by the registration in /etc
+# and in REGISTRATION_DATA_DIR, set by registercloudguest
+etc_content = NoContentManager()
+var_cache_cloudregister_content = NoContentManager()
 
 
 # ----------------------------------------------------------------------------
@@ -529,7 +544,7 @@ def register_product(
         glob.glob('/etc/zypp/services.d/*.service'),
         glob.glob('/etc/zypp/credentials.d/*'),
     ):
-        exclude_zypp_files.append(exclude)  # pragma: no cover
+        exclude_zypp_files.extend(exclude)
 
     # perform registration
     returncode = ZYPPER_IS_LOCKED
@@ -553,16 +568,16 @@ def register_product(
     # such that we can handle them properly during cleanup
     for repo in glob.glob('/etc/zypp/repos.d/*.repo'):
         if repo not in exclude_zypp_files:
-            etc_content.manage(repo)
+            etc_content.manage(repo, new=True)
     for service in glob.glob('/etc/zypp/services.d/*.service'):
         if service not in exclude_zypp_files:
-            etc_content.manage(service)
+            etc_content.manage(service, new=True)
     for credential in glob.glob('/etc/zypp/credentials.d/*'):
         if (
             BASE_CREDENTIALS_NAME not in credential
             and credential not in exclude_zypp_files
         ):
-            etc_content.manage(credential)
+            etc_content.manage(credential, new=True)
     for cache_file in glob.glob('{}/*'.format(REGISTRATION_DATA_DIR)):
         var_cache_cloudregister_content.manage(cache_file)
 
