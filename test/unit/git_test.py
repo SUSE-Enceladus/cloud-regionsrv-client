@@ -111,6 +111,14 @@ class TestGit:
                 Git(self.managed_dir)
         assert 'please install git' in format(issue.value)
 
+    def test_git_installed(self):
+        with patch('cloudregister.git.shutil.which', return_value=None):
+            assert Git.git_installed() is False
+        with patch(
+            'cloudregister.git.shutil.which', return_value='/usr/bin/git'
+        ):
+            assert Git.git_installed() is True
+
     def test_init_missing_directory(self):
         with raises(CloudRegisterPathError):
             Git(self._path('missing'))

@@ -40,6 +40,8 @@ managed_file_type = namedtuple(
     'managed_file_type', ['new', 'done', 'restore_point']
 )
 
+GIT_MISSING_MESSAGE = 'Content management requires git, please install git'
+
 # branch with the state of the managed files prior registration
 ORIGIN_BRANCH = 'main'
 
@@ -87,10 +89,8 @@ class Git:
             '--work-tree',
             self.managed_dir,
         ]
-        if not shutil.which('git'):
-            raise CloudRegisterGitError(
-                'Content management requires git, please install git'
-            )
+        if not Git.git_installed():
+            raise CloudRegisterGitError(GIT_MISSING_MESSAGE)
         if not os.path.isdir(self.managed_dir):
             raise CloudRegisterPathError(
                 'Managed directory {} does not exist'.format(self.managed_dir)
@@ -195,6 +195,14 @@ class Git:
         """
         name = os.path.normpath(directory).strip(os.sep).replace(os.sep, '_')
         return os.sep.join([GIT_CONTENT_DIR, name or 'root'])
+
+    @staticmethod
+    def git_installed():
+        """
+        Check if git is installed, which is required for content
+        management
+        """
+        return bool(shutil.which('git'))
 
     @staticmethod
     def git_managed(directory):

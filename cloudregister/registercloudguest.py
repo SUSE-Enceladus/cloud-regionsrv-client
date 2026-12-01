@@ -37,7 +37,7 @@ import time
 import urllib.parse
 
 from cloudregister.lock import Lock
-from cloudregister.git import Git
+from cloudregister.git import Git, GIT_MISSING_MESSAGE
 from cloudregister.exceptions import CloudRegisterError
 from cloudregister.logger import Logger
 from cloudregister.defaults import (
@@ -247,15 +247,20 @@ def use_content_management(args):
     be cleaned up first, which is done for --force-new. For --clean
     the standard cleanup is used
     """
-    if not args.git and not Git.git_managed('/etc'):
+    git_managed = Git.git_managed('/etc')
+    if not args.git and not git_managed:
         return False
-    if Git.git_managed('/etc') or not os.path.isfile(
-        utils._get_registered_smt_file_path()
-    ):
-        return True
-    if args.clean_up:
+    registered = os.path.isfile(utils._get_registered_smt_file_path())
+    if not git_managed and registered and args.clean_up:
         log.info('System is not git managed, using standard cleanup')
         return False
+    # git is used from here on, check that it is installed before
+    # anything is changed, e.g by the cleanup for --force-new
+    if not Git.git_installed():
+        log.error(GIT_MISSING_MESSAGE)
+        sys.exit(1)
+    if git_managed or not registered:
+        return True
     if args.force_new_registration:
         log.info(
             'System is registered without git content management, '

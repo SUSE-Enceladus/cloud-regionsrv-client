@@ -3605,10 +3605,58 @@ class TestRegisterCloudGuest:
 
     @patch('cloudregister.registerutils.clean_all_standard')
     @patch('cloudregister.registercloudguest.os.path.isfile')
+    @patch('cloudregister.registercloudguest.Git.git_installed')
+    @patch('cloudregister.registercloudguest.Git.git_managed')
+    def test_use_content_management_git_not_installed(
+        self,
+        mock_git_managed,
+        mock_git_installed,
+        mock_os_path_isfile,
+        mock_clean_all_standard,
+    ):
+        mock_git_installed.return_value = False
+        # a registered system is not cleaned up for --force-new
+        mock_git_managed.return_value = False
+        mock_os_path_isfile.return_value = True
+        args = SimpleNamespace(
+            git=True, clean_up=False, force_new_registration=True
+        )
+        with raises(SystemExit) as issue:
+            register_cloud_guest.use_content_management(args)
+        assert issue.value.code == 1
+        assert 'please install git' in self._caplog.text
+        mock_clean_all_standard.assert_not_called()
+        # a system which is not registered
+        mock_os_path_isfile.return_value = False
+        with raises(SystemExit):
+            register_cloud_guest.use_content_management(args)
+        # a git managed system can't be restored without git
+        mock_git_managed.return_value = True
+        args = SimpleNamespace(
+            git=False, clean_up=True, force_new_registration=False
+        )
+        with raises(SystemExit):
+            register_cloud_guest.use_content_management(args)
+        # the standard cleanup of a system which is not git
+        # managed does not require git
+        mock_git_managed.return_value = False
+        mock_os_path_isfile.return_value = True
+        args.git = True
+        assert register_cloud_guest.use_content_management(args) is False
+        mock_clean_all_standard.assert_not_called()
+
+    @patch('cloudregister.registerutils.clean_all_standard')
+    @patch('cloudregister.registercloudguest.os.path.isfile')
+    @patch('cloudregister.registercloudguest.Git.git_installed')
     @patch('cloudregister.registercloudguest.Git.git_managed')
     def test_use_content_management(
-        self, mock_git_managed, mock_os_path_isfile, mock_clean_all_standard
+        self,
+        mock_git_managed,
+        mock_git_installed,
+        mock_os_path_isfile,
+        mock_clean_all_standard,
     ):
+        mock_git_installed.return_value = True
         args = SimpleNamespace(
             git=False, clean_up=False, force_new_registration=False
         )
