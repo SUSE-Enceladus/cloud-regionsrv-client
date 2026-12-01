@@ -5,6 +5,7 @@ from unittest.mock import patch
 from pytest import raises, fixture
 
 from cloudregister.logger import Logger
+import cloudregister.git as git_module
 from cloudregister.git import Git, managed_file_type
 from cloudregister.exceptions import (
     CloudRegisterGitError,
@@ -410,6 +411,69 @@ class TestGit:
         with patch.object(Git, '_git', return_value=(b'', b'error', 1)):
             with raises(CloudRegisterGitError):
                 git.reset()
+
+    def _cleanup_with_restorecon(self, restorecon_result):
+        """
+        Cleanup with restorecon available, returns the restorecon calls
+        """
+        self._register()
+        git = Git(self.managed_dir)
+        restorecon_calls = []
+        real_exec_subprocess = git_module.exec_subprocess
+
+        def exec_subprocess_mock(command):
+            if command[0] == 'restorecon':
+                restorecon_calls.append(command)
+                return restorecon_result
+            return real_exec_subprocess(command)
+
+        with patch(
+            'cloudregister.git.shutil.which',
+            side_effect=lambda name: '/usr/sbin/{}'.format(name),
+        ), patch(
+            'cloudregister.git.exec_subprocess',
+            side_effect=exec_subprocess_mock,
+        ):
+            git.cleanup()
+        return restorecon_calls
+
+    def test_restore_directories_restorecon(self):
+        restorecon_calls = self._cleanup_with_restorecon((b'', b'', 0))
+        # only the recreated directory gets its SELinux label restored
+        assert restorecon_calls == [
+            ['restorecon', self._path('zypp/credentials.d')]
+        ]
+        assert os.path.isdir(self._path('zypp/credentials.d'))
+
+    def test_restore_directories_restorecon_failed(self):
+        with self._caplog.at_level('WARNING'):
+            self._cleanup_with_restorecon((b'', b'restorecon issue', 1))
+        assert 'Failed to restore SELinux labels: restorecon issue' in (
+            self._caplog.text
+        )
+        # the directory is recreated anyway
+        assert os.path.isdir(self._path('zypp/credentials.d'))
+
+    def test_restore_directories_without_restorecon(self):
+        self._register()
+        git = Git(self.managed_dir)
+        real_which = git_module.shutil.which
+        with patch(
+            'cloudregister.git.shutil.which',
+            side_effect=lambda name: (
+                None if name == 'restorecon' else real_which(name)
+            ),
+        ), patch(
+            'cloudregister.git.exec_subprocess',
+            wraps=git_module.exec_subprocess,
+        ) as mock_exec_subprocess:
+            git.cleanup()
+        assert not [
+            command
+            for (command,), _ in mock_exec_subprocess.call_args_list
+            if command[0] == 'restorecon'
+        ]
+        assert os.path.isdir(self._path('zypp/credentials.d'))
 
     def test_restore_directories_without_record(self):
         git = Git(self.managed_dir)

@@ -295,7 +295,9 @@ class Git:
 
     def _restore_directories(self):
         """
-        Recreate the recorded directories which are missing
+        Recreate the recorded directories which are missing, with
+        their recorded mode and owner and the SELinux label of the
+        policy
         """
         try:
             with open(self.directories_file) as record:
@@ -303,12 +305,24 @@ class Git:
         except (OSError, ValueError) as issue:
             log.warning('Cannot read directory record: {}'.format(issue))
             return
+        recreated = []
         for directory, mode, uid, gid in sorted(directories):
             if not os.path.isdir(directory):
                 log.info('Recreating directory: {}'.format(directory))
                 os.makedirs(directory)
                 os.chmod(directory, mode)
                 os.chown(directory, uid, gid)
+                recreated.append(directory)
+        if recreated and shutil.which('restorecon'):
+            # the recreated directories get the SELinux label of the
+            # policy, as the removed directories had
+            _, error, failed = exec_subprocess(['restorecon'] + recreated)
+            if failed:
+                log.warning(
+                    'Failed to restore SELinux labels: {}'.format(
+                        error.decode()
+                    )
+                )
 
     def _remove_repository(self):
         shutil.rmtree(self.managed_dir_git, ignore_errors=True)
