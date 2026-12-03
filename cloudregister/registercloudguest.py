@@ -27,6 +27,7 @@ Logic:
 2.) Check if already registered
 3.) Register"""
 
+from contextlib import ExitStack
 import argparse
 import ipaddress
 import os
@@ -36,6 +37,8 @@ import time
 import urllib.parse
 
 from cloudregister.lock import Lock
+from cloudregister.git import Git, GIT_MISSING_MESSAGE
+from cloudregister.exceptions import CloudRegisterError
 from cloudregister.logger import Logger
 from cloudregister.defaults import (
     AVAILABLE_SMT_SERVER_DATA_FILE_NAME,
@@ -187,13 +190,107 @@ def register_modules(
 
 
 # ----------------------------------------------------------------------------
-def cleanup():
+def cleanup(etc_content=None, var_cache_cloudregister_content=None):
     """
     Cleanup registration data. This covers sending
     delete requests to the API servers as well as deletion of
-    cache and etc files.
+    cache and etc files. With content providers the cleanup
+    of files will be handled through git.
     """
-    utils.clean_all_standard()
+    if etc_content or var_cache_cloudregister_content:
+        if etc_content:
+            # changes not done by the registration client are preserved
+            # before the deregistration changes the files
+            etc_content.preserve_local_changes()
+            utils.deregister_non_free_extensions()
+            utils.deregister_from_update_infrastructure()
+            utils.deregister_from_SCC()
+            etc_content.done()
+            etc_content.cleanup(with_patch=False)
+            # the update server certificates are removed from the
+            # anchors, update the trust store accordingly
+            utils.update_ca_chain(['update-ca-certificates'])
+        if var_cache_cloudregister_content:
+            var_cache_cloudregister_content.done()
+            var_cache_cloudregister_content.cleanup()
+    else:
+        utils.clean_all_standard()
+
+
+# ----------------------------------------------------------------------------
+def reset(etc_content=None, var_cache_cloudregister_content=None):
+    """
+    Remove the registration for a new registration. This covers
+    sending delete requests to the API servers as well as the
+    deletion of cache and etc files. With content providers the
+    files are restored through git and the git is kept
+    """
+    if etc_content or var_cache_cloudregister_content:
+        # changes not done by the registration client are preserved
+        # before the deregistration changes the files
+        if etc_content:
+            etc_content.preserve_local_changes()
+        utils.deregister_non_free_extensions()
+        utils.deregister_from_update_infrastructure()
+        utils.deregister_from_SCC()
+        if etc_content:
+            etc_content.reset(with_patch=False)
+            # the update server certificates are removed from the
+            # anchors, update the trust store accordingly
+            utils.update_ca_chain(['update-ca-certificates'])
+        if var_cache_cloudregister_content:
+            var_cache_cloudregister_content.reset()
+    else:
+        utils.clean_all_standard()
+
+
+# ----------------------------------------------------------------------------
+def use_content_management(args):
+    """
+    Check if the git content management is used. It is used if
+    requested with --git or if the system is already managed.
+    A system which is registered without content management must
+    be cleaned up first, which is done for --force-new. For --clean
+    the standard cleanup is used
+    """
+    git_managed = Git.git_managed('/etc')
+    if not args.git and not git_managed:
+        return False
+    registered = os.path.isfile(utils._get_registered_smt_file_path())
+    if not git_managed and registered and args.clean_up:
+        log.info('System is not git managed, using standard cleanup')
+        return False
+    # git is used from here on, check that it is installed before
+    # anything is changed, e.g by the cleanup for --force-new
+    if not Git.git_installed():
+        log.error(GIT_MISSING_MESSAGE)
+        sys.exit(1)
+    if git_managed or not registered:
+        return True
+    if args.force_new_registration:
+        log.info(
+            'System is registered without git content management, '
+            'cleaning up for a new registration with git'
+        )
+        utils.clean_all_standard()
+        return True
+    log.error(
+        'System is registered without git content management. '
+        'Use --force-new to register again with git content management, '
+        'or --clean to remove the registration'
+    )
+    sys.exit(1)
+
+
+# ----------------------------------------------------------------------------
+def done(etc_content=None, var_cache_cloudregister_content=None):
+    """
+    With content providers mark them done
+    """
+    if etc_content:
+        etc_content.done()
+    if var_cache_cloudregister_content:
+        var_cache_cloudregister_content.done()
 
 
 # ----------------------------------------------------------------------------
@@ -614,7 +711,8 @@ def get_update_servers(region_smt_data, cfg):
 
 # ----------------------------------------------------------------------------
 argparse = argparse.ArgumentParser(description='Register on-demand instance')
-argparse.add_argument(
+forcegroup = argparse.add_mutually_exclusive_group()
+forcegroup.add_argument(
     '--clean',
     action='store_true',
     dest='clean_up',
@@ -627,6 +725,13 @@ argparse.add_argument(
     default=False,
     dest='debug',
     help='Increase verbosity of logfile information',
+)
+argparse.add_argument(
+    '--git',
+    action='store_true',
+    default=False,
+    dest='git',
+    help='Use git for content management of registration data',
 )
 argparse.add_argument(
     '-d',
@@ -644,7 +749,7 @@ argparse.add_argument(
     dest='config_file',
     help='Path to config file, default: /etc/regionserverclnt.cfg',
 )
-argparse.add_argument(
+forcegroup.add_argument(
     '--force-new',
     action='store_true',
     dest='force_new_registration',
@@ -667,7 +772,7 @@ argparse.add_argument('-r', '--regcode', dest='reg_code', help=help_msg)
 argparse.add_argument('-v', '--version', action='version', version=__version__)
 
 
-def main(args):
+def main(args, etc_content=None, var_cache_cloudregister_content=None):
     log.debug('registercloudguest {}'.format(__version__))
     # Create our cache dir, we can nolonger handle this in the package.
     # Packaging content outside /usr and /etc is verboten even if we are
@@ -697,12 +802,7 @@ def main(args):
             log.error(error_message)
             sys.exit(1)
 
-    if args.clean_up and args.force_new_registration:
-        msg = '--clean and --force-new are incompatible, use one or the other'
-        log.error(msg)
-        sys.exit(1)
-
-    # Specifying reg code only works, but an e-mail requires a reg code
+    # Using an e-mail requires a reg code
     if args.email and not args.reg_code:
         msg = '--email and --regcode must be used together'
         log.error(msg)
@@ -719,7 +819,7 @@ def main(args):
 
     if args.clean_up:
         log.debug('Registration clean up initiated by user')
-        cleanup()
+        cleanup(etc_content, var_cache_cloudregister_content)
         sys.exit(0)
 
     utils.create_state_dir()
@@ -753,7 +853,7 @@ def main(args):
             msg += 'has completed'
             log.warning(msg)
             sys.exit(1)
-        cleanup()
+        reset(etc_content, var_cache_cloudregister_content)
         utils.set_new_registration_flag()
         utils.write_framework_identifier(cfg)
         cached_smt_servers = []
@@ -783,7 +883,7 @@ def main(args):
         )
     elif region_change:
         log.debug('Region change detected, registering to new servers')
-        cleanup()
+        reset(etc_content, var_cache_cloudregister_content)
         region_smt_servers = cached_smt_servers = []
         registration_smt = None
         utils.set_new_registration_flag()
@@ -800,9 +900,15 @@ def main(args):
 
     instance_data_filepath = utils.write_instance_data(cfg)
     if registration_target_found:
+        # The system is properly registered, run through the checklist now:
+        # Mark all created/modified files from the content manager as
+        # done so far
+        done(etc_content, var_cache_cloudregister_content)
+
         # 1. check/setup the container registry for this target
         if not setup_registry(registration_smt):
-            utils.clean_registry_setup()
+            if not etc_content:
+                utils.clean_registry_setup()
             sys.exit(1)
 
         # 2. check/setup if we got a regcode which is handled as LTSS
@@ -810,6 +916,9 @@ def main(args):
             setup_ltss_registration(
                 registration_smt, args.reg_code, instance_data_filepath
             )
+
+        # Mark all created/modified files from the content manager as done
+        done(etc_content, var_cache_cloudregister_content)
 
         # All done, time to leave...
         sys.exit(0)
@@ -821,6 +930,8 @@ def main(args):
             'System already uses the update infrastructure with a '
             'registration code, nothing to do'
         )
+        # Mark all created/modified files from the content manager as done
+        done(etc_content, var_cache_cloudregister_content)
         sys.exit(0)
 
     # The system is not yet registered, Figure out which server
@@ -873,6 +984,10 @@ def main(args):
         )
         sys.exit(base_returncode)
 
+    # Mark all created/modified files from the content manager for
+    # the plain registration as done.
+    done(etc_content, var_cache_cloudregister_content)
+
     extensions = get_extensions(registration_target)
     failed_extensions = []
     failed_extensions_undetermined = []
@@ -891,10 +1006,13 @@ def main(args):
 
     # Setup container registry
     if not setup_registry(registration_target):
-        cleanup()
+        cleanup(etc_content, var_cache_cloudregister_content)
         sys.exit(1)
 
     utils.set_registration_completed_flag()
+
+    # Mark all created/modified files from the content manager as done
+    done(etc_content, var_cache_cloudregister_content)
 
     log.info('Registration succeeded')
 
@@ -953,6 +1071,26 @@ def app():  # pragma: no cover
     try:
         fd = lock.acquire()
         if not fd == Lock.sameProcess():
-            main(args)
+            if use_content_management(args):
+                try:
+                    # The cache dir must exist to manage it
+                    utils.create_state_dir()
+                    with ExitStack() as stack:
+                        utils.etc_content = Git('/etc')
+                        stack.push(utils.etc_content)
+                        utils.var_cache_cloudregister_content = Git(
+                            REGISTRATION_DATA_DIR
+                        )
+                        stack.push(utils.var_cache_cloudregister_content)
+                        main(
+                            args,
+                            utils.etc_content,
+                            utils.var_cache_cloudregister_content,
+                        )
+                except CloudRegisterError as issue:
+                    log.error(format(issue))
+                    sys.exit(1)
+            else:
+                main(args)
     finally:
         lock.release(fd)

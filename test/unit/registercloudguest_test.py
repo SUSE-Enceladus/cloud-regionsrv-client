@@ -43,7 +43,7 @@ class TestRegisterCloudGuest:
             user_smt_fp=None,
         )
         with raises(SystemExit):
-            assert register_cloud_guest.main(fake_args) is None
+            assert register_cloud_guest.main(fake_args, Mock()) is None
 
     @patch('cloudregister.registerutils.create_state_dir')
     @patch('cloudregister.registerutils.has_network_access_by_ip_address')
@@ -57,7 +57,7 @@ class TestRegisterCloudGuest:
             user_smt_fp='AA:BB:CC:DD',
         )
         with raises(SystemExit):
-            assert register_cloud_guest.main(fake_args) is None
+            assert register_cloud_guest.main(fake_args, Mock()) is None
 
     @patch('cloudregister.registerutils.create_state_dir')
     def test_register_cloud_guest_non_ip_value(self, mock_create_state_dir):
@@ -67,11 +67,13 @@ class TestRegisterCloudGuest:
             user_smt_fp='AA:BB:CC',
         )
         with raises(SystemExit):
-            assert register_cloud_guest.main(fake_args) is None
+            assert register_cloud_guest.main(fake_args, Mock()) is None
 
     @patch('cloudregister.registerutils.create_state_dir')
     def test_register_cloud_guest_mixed_param(self, mock_create_state_dir):
         fake_args = SimpleNamespace(
+            email='foo',
+            reg_code=None,
             clean_up=True,
             force_new_registration=True,
             user_smt_ip=None,
@@ -80,7 +82,7 @@ class TestRegisterCloudGuest:
             debug=True,
         )
         with raises(SystemExit):
-            assert register_cloud_guest.main(fake_args) is None
+            assert register_cloud_guest.main(fake_args, Mock()) is None
 
     @patch('cloudregister.registerutils.create_state_dir')
     def test_register_cloud_guest_no_regcode_email(self, mock_create_dir):
@@ -95,7 +97,7 @@ class TestRegisterCloudGuest:
             debug=True,
         )
         with raises(SystemExit):
-            assert register_cloud_guest.main(fake_args) is None
+            assert register_cloud_guest.main(fake_args, Mock()) is None
 
     @patch('os.makedirs')
     @patch('cloudregister.registerutils.clean_hosts_file')
@@ -131,7 +133,7 @@ class TestRegisterCloudGuest:
             debug=False,
         )
         with raises(SystemExit):
-            register_cloud_guest.main(fake_args)
+            register_cloud_guest.main(fake_args, Mock())
 
     @patch('cloudregister.registerutils.set_registration_completed_flag')
     @patch('cloudregister.registerutils.set_new_registration_flag')
@@ -179,7 +181,7 @@ class TestRegisterCloudGuest:
                 'cloudregister.registerutils.REGISTRATION_DATA_DIR', new=tdir
             ):
                 with raises(SystemExit) as sys_exit:
-                    register_cloud_guest.main(fake_args)
+                    register_cloud_guest.main(fake_args, Mock())
         assert sys_exit.value.code == 1
 
     @patch('cloudregister.registerutils.set_new_registration_flag')
@@ -226,7 +228,7 @@ class TestRegisterCloudGuest:
                 'cloudregister.registerutils.REGISTRATION_DATA_DIR', new=tdir
             ):
                 with raises(SystemExit) as sys_exit:
-                    register_cloud_guest.main(fake_args)
+                    register_cloud_guest.main(fake_args, Mock())
         assert sys_exit.value.code == 1
 
     @patch.object(SMT, 'is_equivalent')
@@ -311,7 +313,7 @@ class TestRegisterCloudGuest:
             ):
                 with raises(SystemExit) as sys_exit:
                     with self._caplog.at_level(logging.DEBUG):
-                        register_cloud_guest.main(fake_args)
+                        register_cloud_guest.main(fake_args, Mock())
         assert sys_exit.value.code == 1
         assert 'Configured update server is unresponsive' in self._caplog.text
 
@@ -340,8 +342,10 @@ class TestRegisterCloudGuest:
     @patch('time.sleep')
     @patch('cloudregister.registerutils.get_config')
     @patch('cloudregister.registercloudguest.cleanup')
+    @patch('cloudregister.registercloudguest.reset')
     def test_register_cloud_guest_force_reg_zypper_not_running_region_not_changed(
         self,
+        mock_reset,
         mock_cleanup,
         mock_get_config,
         mock_time_sleep,
@@ -409,8 +413,9 @@ class TestRegisterCloudGuest:
                 'cloudregister.registerutils.REGISTRATION_DATA_DIR', new=tdir
             ):
                 with raises(SystemExit) as sys_exit:
-                    register_cloud_guest.main(fake_args)
+                    register_cloud_guest.main(fake_args, Mock())
             assert sys_exit.value.code == 0
+        mock_reset.assert_called()
 
     @patch('cloudregister.registerutils.set_proxy')
     @patch('cloudregister.registerutils.update_rmt_cert')
@@ -438,8 +443,10 @@ class TestRegisterCloudGuest:
     @patch('cloudregister.registerutils.get_config')
     @patch('cloudregister.registercloudguest.cleanup')
     @patch('cloudregister.registerutils.clean_registry_setup')
+    @patch('cloudregister.registercloudguest.reset')
     def test_register_cloud_guest_registry_setup_failed(
         self,
+        mock_reset,
         mock_clean_registry_setup,
         mock_cleanup,
         mock_get_config,
@@ -538,8 +545,10 @@ class TestRegisterCloudGuest:
     @patch('time.sleep')
     @patch('cloudregister.registerutils.get_config')
     @patch('cloudregister.registercloudguest.cleanup')
+    @patch('cloudregister.registercloudguest.reset')
     def test_register_cloud_guest_region_not_changed_proxy_ok(
         self,
+        mock_reset,
         mock_cleanup,
         mock_get_config,
         mock_time_sleep,
@@ -608,7 +617,7 @@ class TestRegisterCloudGuest:
                 'cloudregister.registerutils.REGISTRATION_DATA_DIR', new=tdir
             ):
                 with raises(SystemExit) as sys_exit:
-                    register_cloud_guest.main(fake_args)
+                    register_cloud_guest.main(fake_args, Mock())
             assert sys_exit.value.code == 0
 
     @patch('cloudregister.registerutils.replace_hosts_entry')
@@ -639,8 +648,10 @@ class TestRegisterCloudGuest:
     @patch('time.sleep')
     @patch('cloudregister.registerutils.get_config')
     @patch('cloudregister.registercloudguest.cleanup')
+    @patch('cloudregister.registercloudguest.reset')
     def test_register_cloud_guest_region_not_responsive_proxy_ok(
         self,
+        mock_reset,
         mock_cleanup,
         mock_get_config,
         mock_time_sleep,
@@ -714,7 +725,7 @@ class TestRegisterCloudGuest:
                 'cloudregister.registerutils.REGISTRATION_DATA_DIR', new=tdir
             ):
                 with raises(SystemExit) as sys_exit:
-                    register_cloud_guest.main(fake_args)
+                    register_cloud_guest.main(fake_args, Mock())
             assert sys_exit.value.code == 0
 
     @patch('cloudregister.registerutils.set_proxy')
@@ -742,8 +753,10 @@ class TestRegisterCloudGuest:
     @patch('time.sleep')
     @patch('cloudregister.registerutils.get_config')
     @patch('cloudregister.registercloudguest.cleanup')
+    @patch('cloudregister.registercloudguest.reset')
     def test_register_cloud_guest_force_reg_rmt_scc_as_proxy(
         self,
+        mock_reset,
         mock_cleanup,
         mock_get_config,
         mock_time_sleep,
@@ -811,8 +824,10 @@ class TestRegisterCloudGuest:
                 'cloudregister.registerutils.REGISTRATION_DATA_DIR', new=tdir
             ):
                 with raises(SystemExit) as sys_exit:
-                    register_cloud_guest.main(fake_args)
+                    register_cloud_guest.main(fake_args, Mock())
             assert sys_exit.value.code == 0
+        # reset for the forced registration and for the region change
+        assert mock_reset.call_count == 2
 
     @patch('cloudregister.registerutils.set_proxy')
     @patch('cloudregister.registerutils.set_as_current_smt')
@@ -842,8 +857,10 @@ class TestRegisterCloudGuest:
     @patch('time.sleep')
     @patch('cloudregister.registerutils.get_config')
     @patch('cloudregister.registercloudguest.cleanup')
+    @patch('cloudregister.registercloudguest.reset')
     def test_register_cloud_guest_force_reg_no_executable_found(
         self,
+        mock_reset,
         mock_cleanup,
         mock_get_config,
         mock_time_sleep,
@@ -915,9 +932,11 @@ class TestRegisterCloudGuest:
                 'cloudregister.registerutils.REGISTRATION_DATA_DIR', new=tdir
             ):
                 with raises(SystemExit) as sys_exit:
-                    register_cloud_guest.main(fake_args)
+                    register_cloud_guest.main(fake_args, Mock())
             assert 'No registration executable found' in self._caplog.text
             assert sys_exit.value.code == 1
+        # reset for the forced registration and for the region change
+        assert mock_reset.call_count == 2
 
     @patch('cloudregister.registerutils.set_proxy')
     @patch('cloudregister.registerutils.is_registration_supported')
@@ -948,8 +967,10 @@ class TestRegisterCloudGuest:
     @patch('time.sleep')
     @patch('cloudregister.registerutils.get_config')
     @patch('cloudregister.registercloudguest.cleanup')
+    @patch('cloudregister.registercloudguest.reset')
     def test_register_cloud_guest_force_registration_not_supported(
         self,
+        mock_reset,
         mock_cleanup,
         mock_get_config,
         mock_time_sleep,
@@ -1024,8 +1045,10 @@ class TestRegisterCloudGuest:
                 'cloudregister.registerutils.REGISTRATION_DATA_DIR', new=tdir
             ):
                 with raises(SystemExit) as sys_exit:
-                    register_cloud_guest.main(fake_args)
+                    register_cloud_guest.main(fake_args, Mock())
         assert sys_exit.value.code == 0
+        # reset for the forced registration and for the region change
+        assert mock_reset.call_count == 2
 
     @patch('cloudregister.registerutils.set_proxy')
     @patch('cloudregister.registerutils.get_installed_products')
@@ -1056,8 +1079,10 @@ class TestRegisterCloudGuest:
     @patch('time.sleep')
     @patch('cloudregister.registerutils.get_config')
     @patch('cloudregister.registercloudguest.cleanup')
+    @patch('cloudregister.registercloudguest.reset')
     def test_register_cloud_guest_force_reg_no_products_installed(
         self,
+        mock_reset,
         mock_cleanup,
         mock_get_config,
         mock_time_sleep,
@@ -1132,9 +1157,10 @@ class TestRegisterCloudGuest:
                 'cloudregister.registerutils.REGISTRATION_DATA_DIR', new=tdir
             ):
                 with raises(SystemExit) as sys_exit:
-                    register_cloud_guest.main(fake_args)
+                    register_cloud_guest.main(fake_args, Mock())
         assert 'No products installed on system' in self._caplog.text
         assert sys_exit.value.code == 1
+        mock_reset.assert_called()
 
     @patch('os.unlink')
     @patch('cloudregister.registerutils.set_proxy')
@@ -1172,8 +1198,10 @@ class TestRegisterCloudGuest:
     @patch('cloudregister.registerutils.deregister_from_update_infrastructure')
     @patch('cloudregister.registerutils.deregister_from_SCC')
     @patch('cloudregister.registerutils.clean_cache')
+    @patch('cloudregister.registercloudguest.reset')
     def test_register_cloud_guest_force_reg_cert_import_failed(
         self,
+        mock_reset,
         mock_clean_cache,
         mock_deregister_from_SCC,
         mock_deregister_from_update_infrastructure,
@@ -1257,7 +1285,7 @@ class TestRegisterCloudGuest:
                     'cloudregister.registerutils.REGISTRATION_DATA_DIR',
                     new=tdir,
                 ):
-                    register_cloud_guest.main(fake_args)
+                    register_cloud_guest.main(fake_args, Mock())
         assert sys_exit.value.code == 1
         # the update server without certificate is skipped, no
         # registration is attempted
@@ -1267,6 +1295,8 @@ class TestRegisterCloudGuest:
             in self._caplog.text
         )
         assert 'Registration failed(baseproduct)' in self._caplog.text
+        # reset for the forced registration and for the region change
+        assert mock_reset.call_count == 2
 
     @patch('os.unlink')
     @patch('cloudregister.registerutils.set_proxy')
@@ -1303,10 +1333,10 @@ class TestRegisterCloudGuest:
     @patch('cloudregister.registerutils.deregister_from_update_infrastructure')
     @patch('cloudregister.registerutils.deregister_from_SCC')
     @patch('cloudregister.registerutils.clean_cache')
-    @patch('cloudregister.registerutils.clean_all_standard')
+    @patch('cloudregister.registercloudguest.reset')
     def test_register_cloud_guest_force_baseprod_registration_failed(
         self,
-        mock_clean_all_standard,
+        mock_reset,
         mock_clean_cache,
         mock_deregister_from_SCC,
         mock_deregister_from_update_infrastructure,
@@ -1395,7 +1425,7 @@ class TestRegisterCloudGuest:
                     'cloudregister.registerutils.REGISTRATION_DATA_DIR',
                     new=tdir,
                 ):
-                    register_cloud_guest.main(fake_args)
+                    register_cloud_guest.main(fake_args, Mock())
         assert 'Baseproduct registration failed' in self._caplog.text
         assert 'Registration failed(baseproduct)' in self._caplog.text
         # the process exits with the return code of the registration
@@ -1405,6 +1435,8 @@ class TestRegisterCloudGuest:
         mock_deregister_from_update_infrastructure.assert_called_once_with()
         mock_deregister_from_SCC.assert_called_once_with()
         mock_clean_cache.assert_called_once_with()
+        # reset for the forced registration and for the region change
+        assert mock_reset.call_count == 2
 
     @patch('cloudregister.registerutils._remove_state_file')
     @patch('cloudregister.registerutils.set_proxy')
@@ -1443,8 +1475,10 @@ class TestRegisterCloudGuest:
     @patch('time.sleep')
     @patch('cloudregister.registerutils.get_config')
     @patch('cloudregister.registercloudguest.cleanup')
+    @patch('cloudregister.registercloudguest.reset')
     def test_register_cloud_guest_force_baseprod_registration_ok_failed_extensions(
         self,
+        mock_reset,
         mock_cleanup,
         mock_get_config,
         mock_time_sleep,
@@ -1558,13 +1592,14 @@ class TestRegisterCloudGuest:
                     'cloudregister.registerutils.REGISTRATION_DATA_DIR',
                     new=tdir,
                 ):
-                    register_cloud_guest.main(fake_args)
+                    register_cloud_guest.main(fake_args, Mock())
         assert (
             'Unable to obtain product information from server "1.2.3.5,None"'
             in self._caplog.text
         )
         assert 'Unable to register modules, exiting.' in self._caplog.text
         assert sys_exit.value.code == 1
+        mock_reset.assert_called()
 
     @patch('cloudregister.registerutils.set_registration_completed_flag')
     @patch('cloudregister.registerutils.has_nvidia_support')
@@ -1608,10 +1643,10 @@ class TestRegisterCloudGuest:
     @patch('cloudregister.registerutils.deregister_from_update_infrastructure')
     @patch('cloudregister.registerutils.deregister_from_SCC')
     @patch('cloudregister.registerutils.clean_cache')
-    @patch('cloudregister.registerutils.clean_all_standard')
+    @patch('cloudregister.registercloudguest.reset')
     def test_register_cloud_guest_force_module_registration_failed(
         self,
-        mock_clean_all_standard,
+        mock_reset,
         mock_clean_cache,
         mock_deregister_from_SCC,
         mock_deregister_from_update_infrastructure,
@@ -1767,11 +1802,13 @@ class TestRegisterCloudGuest:
                 'cloudregister.registerutils.REGISTRATION_DATA_DIR',
                 new=tdir,
             ):
-                register_cloud_guest.main(fake_args)
+                register_cloud_guest.main(fake_args, Mock())
         assert 'Following module registration(s) failed' in self._caplog.text
         assert 'Registration succeeded' in self._caplog.text
         mock_set_registration_completed_flag.assert_called_once_with()
         mock_deregister_from_SCC.assert_not_called()
+        # reset for the forced registration and for the region change
+        assert mock_reset.call_count == 2
 
     @patch('cloudregister.registerutils.set_registration_completed_flag')
     @patch('cloudregister.registerutils.set_proxy')
@@ -1817,8 +1854,10 @@ class TestRegisterCloudGuest:
     @patch('time.sleep')
     @patch('cloudregister.registerutils.get_config')
     @patch('cloudregister.registercloudguest.cleanup')
+    @patch('cloudregister.registercloudguest.reset')
     def test_register_cloud_baseprod_registration_ok_extensions_ok_complete(
         self,
+        mock_reset,
         mock_cleanup,
         mock_get_config,
         mock_time_sleep,
@@ -1987,7 +2026,7 @@ class TestRegisterCloudGuest:
             with patch(
                 'cloudregister.registerutils.REGISTRATION_DATA_DIR', new=tdir
             ):
-                assert register_cloud_guest.main(fake_args) is None
+                assert register_cloud_guest.main(fake_args, Mock()) is None
         assert 'Forced new registration' in self._caplog.text
         assert (
             'Using user specified SMT server:\n\n\t"IP:1.2.3.5"\n\t"'
@@ -2042,8 +2081,10 @@ class TestRegisterCloudGuest:
     @patch('time.sleep')
     @patch('cloudregister.registerutils.get_config')
     @patch('cloudregister.registercloudguest.cleanup')
+    @patch('cloudregister.registercloudguest.reset')
     def test_register_cloud_baseprod_ok_recommended_extensions_ok_complete(
         self,
+        mock_reset,
         mock_cleanup,
         mock_get_config,
         mock_time_sleep,
@@ -2211,7 +2252,7 @@ class TestRegisterCloudGuest:
             with patch(
                 'cloudregister.registerutils.REGISTRATION_DATA_DIR', new=tdir
             ):
-                assert register_cloud_guest.main(fake_args) is None
+                assert register_cloud_guest.main(fake_args, Mock()) is None
         assert 'Forced new registration' in self._caplog.text
         assert (
             'Using user specified SMT server:\n\n\t"IP:fc00::1"\n\t"'
@@ -2273,8 +2314,10 @@ class TestRegisterCloudGuest:
     @patch('time.sleep')
     @patch('cloudregister.registerutils.get_config')
     @patch('cloudregister.registercloudguest.cleanup')
+    @patch('cloudregister.registercloudguest.reset')
     def test_reg_cloud_baseprod_ok_recommended_extensions_failed_is_transactional(
         self,
+        mock_reset,
         mock_cleanup,
         mock_get_config,
         mock_time_sleep,
@@ -2454,7 +2497,7 @@ class TestRegisterCloudGuest:
                 'cloudregister.registercloudguest.REGISTRATION_DATA_DIR',
                 new=tdir,
             ):
-                assert register_cloud_guest.main(fake_args) is None
+                assert register_cloud_guest.main(fake_args, Mock()) is None
 
         assert 'Registration succeeded' in self._caplog.text
         assert (
@@ -2510,8 +2553,10 @@ class TestRegisterCloudGuest:
     @patch('time.sleep')
     @patch('cloudregister.registerutils.get_config')
     @patch('cloudregister.registercloudguest.cleanup')
+    @patch('cloudregister.registercloudguest.reset')
     def test_register_cloud_baseprod_ok_recommended_extensions_ok_complete_no_ip(
         self,
+        mock_reset,
         mock_cleanup,
         mock_get_config,
         mock_time_sleep,
@@ -2688,7 +2733,7 @@ class TestRegisterCloudGuest:
                         'cloudregister.registerutils.REGISTRATION_DATA_DIR',
                         new=tdir,
                     ):
-                        register_cloud_guest.main(fake_args)
+                        register_cloud_guest.main(fake_args, Mock())
         assert sys_exit.value.code == 0
         assert (
             'Region change detected, registering to new servers'
@@ -3496,6 +3541,7 @@ class TestRegisterCloudGuest:
         assert 'Unknown Registration Code.' in self._caplog.text
         mock_deregister_from_SCC.assert_not_called()
 
+    @patch('cloudregister.registerutils.update_ca_chain')
     @patch('cloudregister.registerutils.deregister_non_free_extensions')
     @patch('cloudregister.registerutils.deregister_from_update_infrastructure')
     @patch('cloudregister.registerutils.deregister_from_SCC')
@@ -3508,10 +3554,159 @@ class TestRegisterCloudGuest:
         mock_deregister_from_SCC,
         mock_deregister_from_update_infrastructure,
         mock_deregister_non_free_extensions,
+        mock_update_ca_chain,
     ):
+        etc_content = Mock()
+        var_cache_cloudregister_content = Mock()
+        # cleanup with content manager(git)...
+        register_cloud_guest.cleanup(
+            etc_content, var_cache_cloudregister_content
+        )
+        mock_deregister_non_free_extensions.assert_called_once_with()
+        mock_deregister_from_update_infrastructure.assert_called_once_with()
+        mock_deregister_from_SCC.assert_called_once_with()
+        etc_content.preserve_local_changes.assert_called_once_with()
+        etc_content.cleanup.assert_called_once_with(with_patch=False)
+        var_cache_cloudregister_content.cleanup.assert_called_once_with()
+        # the trust store is updated for the removed certificates
+        mock_update_ca_chain.assert_called_once_with(['update-ca-certificates'])
+
         # cleanup standard style
+        mock_update_ca_chain.reset_mock()
         register_cloud_guest.cleanup()
         mock_clean_all_standard.assert_called_once_with()
+        mock_update_ca_chain.assert_not_called()
+
+    @patch('cloudregister.registerutils.update_ca_chain')
+    @patch('cloudregister.registerutils.deregister_non_free_extensions')
+    @patch('cloudregister.registerutils.deregister_from_update_infrastructure')
+    @patch('cloudregister.registerutils.deregister_from_SCC')
+    @patch('cloudregister.registerutils.clean_all_standard')
+    def test_reset(
+        self,
+        mock_clean_all_standard,
+        mock_deregister_from_SCC,
+        mock_deregister_from_update_infrastructure,
+        mock_deregister_non_free_extensions,
+        mock_update_ca_chain,
+    ):
+        # without content manager the standard cleanup is used
+        register_cloud_guest.reset()
+        mock_clean_all_standard.assert_called_once_with()
+        mock_deregister_from_SCC.assert_not_called()
+        mock_update_ca_chain.assert_not_called()
+        # with content manager(git) the system is deregistered and
+        # the files are restored by the content manager
+        mock_clean_all_standard.reset_mock()
+        etc_content = Mock()
+        var_cache_cloudregister_content = Mock()
+        register_cloud_guest.reset(etc_content, var_cache_cloudregister_content)
+        mock_clean_all_standard.assert_not_called()
+        mock_deregister_non_free_extensions.assert_called_once_with()
+        mock_deregister_from_update_infrastructure.assert_called_once_with()
+        mock_deregister_from_SCC.assert_called_once_with()
+        etc_content.preserve_local_changes.assert_called_once_with()
+        etc_content.reset.assert_called_once_with(with_patch=False)
+        var_cache_cloudregister_content.reset.assert_called_once_with()
+        # the trust store is updated for the removed certificates
+        mock_update_ca_chain.assert_called_once_with(['update-ca-certificates'])
+        mock_deregister_from_SCC.reset_mock()
+        register_cloud_guest.reset(etc_content)
+        mock_deregister_from_SCC.assert_called_once_with()
+
+    @patch('cloudregister.registerutils.clean_all_standard')
+    @patch('cloudregister.registercloudguest.os.path.isfile')
+    @patch('cloudregister.registercloudguest.Git.git_installed')
+    @patch('cloudregister.registercloudguest.Git.git_managed')
+    def test_use_content_management_git_not_installed(
+        self,
+        mock_git_managed,
+        mock_git_installed,
+        mock_os_path_isfile,
+        mock_clean_all_standard,
+    ):
+        mock_git_installed.return_value = False
+        # a registered system is not cleaned up for --force-new
+        mock_git_managed.return_value = False
+        mock_os_path_isfile.return_value = True
+        args = SimpleNamespace(
+            git=True, clean_up=False, force_new_registration=True
+        )
+        with raises(SystemExit) as issue:
+            register_cloud_guest.use_content_management(args)
+        assert issue.value.code == 1
+        assert 'please install git' in self._caplog.text
+        mock_clean_all_standard.assert_not_called()
+        # a system which is not registered
+        mock_os_path_isfile.return_value = False
+        with raises(SystemExit):
+            register_cloud_guest.use_content_management(args)
+        # a git managed system can't be restored without git
+        mock_git_managed.return_value = True
+        args = SimpleNamespace(
+            git=False, clean_up=True, force_new_registration=False
+        )
+        with raises(SystemExit):
+            register_cloud_guest.use_content_management(args)
+        # the standard cleanup of a system which is not git
+        # managed does not require git
+        mock_git_managed.return_value = False
+        mock_os_path_isfile.return_value = True
+        args.git = True
+        assert register_cloud_guest.use_content_management(args) is False
+        mock_clean_all_standard.assert_not_called()
+
+    @patch('cloudregister.registerutils.clean_all_standard')
+    @patch('cloudregister.registercloudguest.os.path.isfile')
+    @patch('cloudregister.registercloudguest.Git.git_installed')
+    @patch('cloudregister.registercloudguest.Git.git_managed')
+    def test_use_content_management(
+        self,
+        mock_git_managed,
+        mock_git_installed,
+        mock_os_path_isfile,
+        mock_clean_all_standard,
+    ):
+        mock_git_installed.return_value = True
+        args = SimpleNamespace(
+            git=False, clean_up=False, force_new_registration=False
+        )
+        # not requested and not managed
+        mock_git_managed.return_value = False
+        assert register_cloud_guest.use_content_management(args) is False
+        # already managed
+        mock_git_managed.return_value = True
+        assert register_cloud_guest.use_content_management(args) is True
+        # requested on a system which is not registered
+        args.git = True
+        mock_git_managed.return_value = False
+        mock_os_path_isfile.return_value = False
+        assert register_cloud_guest.use_content_management(args) is True
+        # requested on a system registered without content management
+        mock_os_path_isfile.return_value = True
+        with raises(SystemExit) as issue:
+            register_cloud_guest.use_content_management(args)
+        assert issue.value.code == 1
+        assert 'registered without git content management' in (
+            self._caplog.text
+        )
+        mock_clean_all_standard.assert_not_called()
+        # cleanup is done with the standard cleanup
+        args.clean_up = True
+        assert register_cloud_guest.use_content_management(args) is False
+        mock_clean_all_standard.assert_not_called()
+        # a new registration cleans up first
+        args.clean_up = False
+        args.force_new_registration = True
+        assert register_cloud_guest.use_content_management(args) is True
+        mock_clean_all_standard.assert_called_once_with()
+
+    def test_done(self):
+        etc_content = Mock()
+        var_cache_cloudregister_content = Mock()
+        register_cloud_guest.done(etc_content, var_cache_cloudregister_content)
+        etc_content.done.assert_called_once_with()
+        var_cache_cloudregister_content.done.assert_called_once_with()
 
     @patch('cloudregister.registerutils._remove_state_file')
     @patch('cloudregister.registerutils.set_registration_completed_flag')
@@ -3559,8 +3754,10 @@ class TestRegisterCloudGuest:
     @patch('time.sleep')
     @patch('cloudregister.registerutils.get_config')
     @patch('cloudregister.registercloudguest.cleanup')
+    @patch('cloudregister.registercloudguest.reset')
     def test_reg_cloud_baseprod_ok_setup_registry_failed(
         self,
+        mock_reset,
         mock_cleanup,
         mock_get_config,
         mock_time_sleep,
@@ -3739,5 +3936,5 @@ class TestRegisterCloudGuest:
                 'cloudregister.registerutils.REGISTRATION_DATA_DIR', new=tdir
             ):
                 with raises(SystemExit) as sys_exit:
-                    register_cloud_guest.main(fake_args)
+                    register_cloud_guest.main(fake_args, Mock())
                     assert sys_exit.value.code == 1

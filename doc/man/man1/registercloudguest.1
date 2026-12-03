@@ -97,6 +97,32 @@ Delay the start of the registration by the given number of seconds.
 .B \-\-debug
 Debug mode, increase verbosity of logfile information.
 .TP
+.B \-\-git
+Use git for content management of the files created or modified by the
+registration in /etc and /var/cache/cloudregister. The state of these
+files prior registration and after registration is kept in git
+repositories below /var/lib/cloudregister/git, which are accessible to
+root only. If a registration fails, the files changed by the failed
+attempt are restored to their previous state. The cleanup with
+.B \-\-clean
+and the new registration with
+.B \-\-force\-new
+restore the files to their state prior registration. Changes done to
+these files by others than the registration client are preserved in a
+patch file in /var/tmp, the location is logged. The changes done by the
+registration client can be inspected with git, for example with
+.BR "git \-\-git\-dir /var/lib/cloudregister/git/etc log \-p" .
+Once used, content management stays active for the following calls of
+registercloudguest until the next
+.BR \-\-clean .
+A system registered without content management must be cleaned up
+first, use
+.B \-\-force\-new
+together with
+.B \-\-git
+to register it again with content management. This mode is optional
+and requires the git package to be installed.
+.TP
 .BR \-e ", " \-\-email " \fIemail\fR"
 The e-mail address associated with a subscription in SCC. This option
 requires the

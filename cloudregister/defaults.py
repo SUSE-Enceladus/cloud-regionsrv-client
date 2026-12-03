@@ -12,6 +12,8 @@
 # License along with this library.
 #
 #
+import os
+
 LOG_FILE = '/var/log/cloudregister'
 
 # etc content
@@ -30,6 +32,12 @@ ZYPP_SERVICES = '/etc/zypp/services.d'
 # var content
 OLD_REGISTRATION_DATA_DIR = '/var/lib/cloudregister'
 REGISTRATION_DATA_DIR = '/var/cache/cloudregister'
+# git content management, the git directories are kept outside of the
+# managed directories and are accessible to root only, see Git
+GIT_CONTENT_DIR = '/var/lib/cloudregister/git'
+# location of patch files with changes to managed files not done by
+# the registration client, see Git
+GIT_PATCH_DIR = '/var/tmp'
 
 # constants
 AVAILABLE_SMT_SERVER_DATA_FILE_NAME = 'availableSMTInfo_%s.obj'
@@ -52,3 +60,25 @@ SERVER_GENERAL_ERROR = 67
 SERVER_RESPONSE_ERROR = 66
 ZYPPER_IS_LOCKED = 7
 ZYPPER_UNKNOWN_ERROR = 1
+
+
+class Defaults:
+    @staticmethod
+    def get_managed_files(directory):
+        result = []
+        managed = {
+            '/etc': [
+                '/etc/zypp',
+                '/etc/pki/trust/anchors',
+                SUMA_REGISTRY_CONF_PATH,
+                DOCKER_CONFIG_PATH,
+                REGISTRIES_CONF_PATH,
+                PROFILE_LOCAL_PATH,
+                REGISTRY_CREDENTIALS_PATH,
+                HOSTSFILE_PATH,
+            ]
+        }
+        for data in managed.get(directory) or []:
+            if os.path.exists(data):
+                result.append(data)
+        return result

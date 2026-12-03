@@ -2736,6 +2736,10 @@ class TestRegisterUtils:
 
         update_server = SMT(etree.fromstring(smt_data_ipv46))
         assert utils.import_smt_cert(update_server) == 1
+        # the certificate files are managed by the content manager
+        mock_write_cert.assert_called_once_with(
+            '/etc/pki/trust/anchors', utils.etc_content
+        )
         assert (
             'SMT certificate imported, but "foo/certifi/foo.pem" exist'
             in self._caplog.text
@@ -4518,11 +4522,11 @@ export DOCKER_CONFIG=/etc/containers
             )
 
     # ---------------------------------------------------------------------------
-    @patch('cloudregister.registerutils.os.path.exists')
     @patch('toml.dump')
     @patch('cloudregister.registerutils.get_registry_conf_file')
+    @patch('cloudregister.registerutils.os.path.exists')
     def test_set_registry_order_search_podman_no_configured(
-        self, mock_get_registry_file, mock_toml_dump, mock_os_path_exists
+        self, mock_os_path_exists, mock_get_registry_file, mock_toml_dump
     ):
         # the registries.conf of the host is not used, its content is
         # provided by the mocked get_registry_conf_file
@@ -4555,11 +4559,11 @@ export DOCKER_CONFIG=/etc/containers
             )
 
     # ---------------------------------------------------------------------------
-    @patch('cloudregister.registerutils.os.path.exists')
     @patch('toml.dump')
     @patch('cloudregister.registerutils.get_registry_conf_file')
+    @patch('cloudregister.registerutils.os.path.exists')
     def test_set_registry_order_search_podman_conf_missing_suse_registry(
-        self, mock_get_registry_file, mock_toml_dump, mock_os_path_exists
+        self, mock_os_path_exists, mock_get_registry_file, mock_toml_dump
     ):
         # the registries.conf of the host is not used, its content is
         # provided by the mocked get_registry_conf_file
@@ -5150,6 +5154,75 @@ export DOCKER_CONFIG=/etc/containers
             'Unable to obtain product information from server'
             in self._caplog.text
         )
+
+    @patch('glob.glob')
+    @patch('os.path.exists')
+    @patch('os.access')
+    @patch('cloudregister.registerutils.exec_subprocess')
+    @patch('cloudregister.registerutils.get_register_cmd')
+    def test_register_product_manage_zypper_files(
+        self,
+        mock_get_register_cmd,
+        mock_exec_subprocess,
+        mock_os_access,
+        mock_os_path_exists,
+        mock_glob,
+    ):
+        # zypp files existing prior registration and after the
+        # registration by SUSEConnect
+        glob_results = {
+            '/etc/zypp/repos.d/*.repo': [
+                ['/etc/zypp/repos.d/user.repo'],
+                ['/etc/zypp/repos.d/user.repo', '/etc/zypp/repos.d/scc.repo'],
+            ],
+            '/etc/zypp/services.d/*.service': [
+                [],
+                ['/etc/zypp/services.d/scc.service'],
+            ],
+            '/etc/zypp/credentials.d/*': [
+                ['/etc/zypp/credentials.d/user'],
+                [
+                    '/etc/zypp/credentials.d/user',
+                    '/etc/zypp/credentials.d/SCCcredentials',
+                    '/etc/zypp/credentials.d/scc',
+                ],
+            ],
+            '/var/cache/cloudregister/*': [
+                ['/var/cache/cloudregister/some_cache_data']
+            ],
+        }
+
+        def glob_mock(pattern):
+            return glob_results[pattern].pop(0)
+
+        smt = Mock()
+        smt.get_FQDN.return_value = 'some_FQDN'
+        mock_get_register_cmd.return_value = 'SUSEConnect'
+        mock_os_path_exists.return_value = True
+        mock_os_access.return_value = True
+        mock_exec_subprocess.return_value = (b'', b'', 0)
+        mock_glob.side_effect = glob_mock
+
+        with patch.object(utils, 'etc_content') as etc_content, patch.object(
+            utils, 'var_cache_cloudregister_content'
+        ) as var_cache_content:
+            utils.register_product(smt)
+
+        # files existing prior registration are not managed
+        assert etc_content.manage.call_args_list == [
+            call('/etc/zypp/credentials.d/SCCcredentials'),
+            call('/etc/zypp/repos.d/scc.repo', new=True),
+            call('/etc/zypp/services.d/scc.service', new=True),
+            call('/etc/zypp/credentials.d/scc', new=True),
+        ]
+        assert var_cache_content.manage.call_args_list == [
+            call('/var/cache/cloudregister/some_cache_data')
+        ]
+
+    def test_no_content_manager(self):
+        content = utils.NoContentManager()
+        assert content.manage('/etc/hosts') is None
+        assert content.done() is None
 
     @patch('cloudregister.registerutils.get_credentials')
     @patch('cloudregister.registerutils.HTTPBasicAuth')
