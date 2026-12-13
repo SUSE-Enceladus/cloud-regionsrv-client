@@ -453,26 +453,6 @@ def register_base_product(instance_data_filepath, args, responding_smt_servers):
 
 
 # ----------------------------------------------------------------------------
-def get_registration_candidates(registration_target, region_smt_servers):
-    """Return the update servers to attempt the base product
-    registration with, in order
-
-    The given registration target is first in the list, followed by the
-    update servers of the region. Update servers are added by their IPv4
-    address, each of them is listed once. The registration target is
-    therefore not listed again if it is one of the update servers of
-    the region.
-    """
-    candidates = [registration_target]
-    candidate_ipv4s = [registration_target.get_ipv4()]
-    for smt_srv in region_smt_servers:
-        if smt_srv.get_ipv4() not in candidate_ipv4s:
-            candidates.append(smt_srv)
-            candidate_ipv4s.append(smt_srv.get_ipv4())
-    return candidates
-
-
-# ----------------------------------------------------------------------------
 def find_alive_registration_target(registration_smt, region_smt_servers):
     target_found = False
     if registration_smt:
