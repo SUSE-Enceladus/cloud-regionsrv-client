@@ -35,7 +35,6 @@ import sys
 import time
 import urllib.parse
 
-
 from cloudregister.lock import Lock
 from cloudregister.logger import Logger
 from cloudregister.defaults import (
@@ -79,9 +78,9 @@ def register_modules(
     registration_target,
     instance_data_filepath,
     regcode='',
-    registered=[],
-    failed=[],
-    failed_undetermined=[],
+    registered=None,
+    failed=None,
+    failed_undetermined=None,
     returncode=0,
 ):
     """Register modules obeying dependencies
@@ -94,6 +93,13 @@ def register_modules(
     (if all module registrations succeeded) or the failed return code
     from the last module that has failed the registration.
     """
+    if registered is None:
+        registered = []
+    if failed is None:
+        failed = []
+    if failed_undetermined is None:
+        failed_undetermined = []
+
     for extension in extensions:
         # If the extension is recommended it gets installed with the
         # baseproduct registration. No need to run another registration
@@ -278,20 +284,31 @@ def setup_registry(registration_target):
 
 
 # ----------------------------------------------------------------------------
-def get_responding_update_server(region_smt_servers):
+def get_responding_update_servers(region_smt_servers):
     """
-    Figure out which update server is responsive
-    If no update server responds, exit with an error message
-    that lists the tested servers
+    Return the update servers that respond, in the order of the
+    given update servers. If no update server responds, exit with
+    an error message that lists the tested servers
     """
-    tested_smt_servers = []
+    responding_servers = []
+    failed_servers_ips = []
     for smt_srv in region_smt_servers:
-        tested_smt_servers.append((smt_srv.get_ipv4(), smt_srv.get_ipv6()))
         if smt_srv.is_responsive():
-            utils.set_as_current_smt(smt_srv)
-            return smt_srv
-    log.error('No response from: {}'.format(tested_smt_servers))
-    sys.exit(1)
+            responding_servers.append(smt_srv)
+        else:
+            failed_servers_ips.append((smt_srv.get_ipv4(), smt_srv.get_ipv6()))
+
+    if not responding_servers:
+        # no server was found in the list that responded
+        # It is possible that one or all update servers come back on
+        # line by the time we want to register in the register_base_product()
+        # function. However, we decide to exit early if we cannot reach
+        # any update server at this point to simplify the process of
+        # registration over all.
+        log.error('No response from: {}'.format(failed_servers_ips))
+        sys.exit(1)
+
+    return responding_servers
 
 
 # ----------------------------------------------------------------------------
@@ -343,68 +360,74 @@ def setup_ltss_registration(
 
 
 # ----------------------------------------------------------------------------
-def register_base_product(
-    registration_target, instance_data_filepath, args, region_smt_servers
-):
+def register_base_product(instance_data_filepath, args, responding_smt_servers):
     """Register the base product
 
-    The registration is attempted with the given registration target
-    first. If it fails, it is attempted with the other update servers
-    of the region in turn, see get_registration_candidates(). Every
-    update server is attempted once, the attempts end with the first
+    The registration is attempted with the given update servers in
+    turn, from the start to the end of the list, e.g. the responding
+    ones as provided by get_responding_update_servers(). Every update
+    server is attempted once, the attempts end with the first
     successful registration or once all update servers failed.
+
+    Before its registration attempt an update server is setup as the
+    current update server with its certificate imported. An update
+    server whose certificate cannot be imported is skipped. The update
+    server attempted last stays the current update server.
 
     Return the RMT update server registered with, or attempted to
     register with last, and the return code of the base product
     registration
     """
-    returncode = 0
-    error_message = ''
-    candidates = get_registration_candidates(
-        registration_target, region_smt_servers
-    )
-    for attempt, smt_srv in enumerate(candidates):
-        if attempt:
-            error_msg = 'Registration with %s failed. Trying %s'
+    returncode = 1
+    registration_server = responding_smt_servers[0]
+    failed_server = None
+    for smt_srv in responding_smt_servers:
+        if failed_server:
             log.error(
-                error_msg
-                % (
-                    str(
-                        (
-                            registration_target.get_ipv4(),
-                            registration_target.get_ipv6(),
-                        )
-                    ),
-                    str((smt_srv.get_ipv4(), smt_srv.get_ipv6())),
+                'Registration with {}|{} failed. Trying {}|{}'.format(
+                    failed_server.get_ipv4(),
+                    failed_server.get_ipv6(),
+                    smt_srv.get_ipv4(),
+                    smt_srv.get_ipv6(),
                 )
             )
+            # cleanup such that the next try with a new server starts
+            # from a clean state. The cleanup refers to the current
+            # update server, which is the failed one
             utils.deregister_non_free_extensions()
             utils.deregister_from_update_infrastructure()
             utils.deregister_from_SCC()
-            utils.clean_hosts_file(registration_target.get_domain_name())
-            utils.clean_base_credentials()
-            utils.clean_cache()
-            # instance data is passed to the registration utility,
-            # make sure it persists when attempting a retry
-            instance_data_filepath = utils.write_instance_data()
-            registration_target = smt_srv
-            utils.set_as_current_smt(smt_srv)
-        utils.add_hosts_entry(registration_target)
+            utils.clean_hosts_file(failed_server.get_domain_name())
+            failed_server = None
+
+        if not utils.import_smt_cert(smt_srv):
+            log.error(
+                'Importing the certificate of {}|{} failed, '
+                'skipping it'.format(smt_srv.get_ipv4(), smt_srv.get_ipv6())
+            )
+            continue
+        utils.set_as_current_smt(smt_srv)
+
+        registration_server = smt_srv
+        utils.add_hosts_entry(smt_srv)
         prod_reg = utils.register_product(
-            registration_target=registration_target,
+            registration_target=smt_srv,
             email=args.email,
             regcode=args.reg_code,
             instance_data_filepath=instance_data_filepath,
         )
-        if not prod_reg.returncode:
-            log.debug('Baseproduct registration complete')
+        returncode = prod_reg.returncode
+        if not returncode:
             utils.clear_new_registration_flag()
             if args.email or args.reg_code:
                 utils.set_rmt_as_scc_proxy_flag()
-            return registration_target, 0
-        returncode = prod_reg.returncode
+            # All good, leave
+            break
+
+        # Failed, analyse to continue or not
         # Even on error SUSEConnect writes messages to stdout, go figure
         error_message = prod_reg.output
+        log.error(error_message)
         if (
             returncode == SERVER_GENERAL_ERROR
             and 'registration code' in error_message.lower()
@@ -415,10 +438,18 @@ def register_base_product(
             # RMT sibling selected
             break
 
+        failed_server = smt_srv
+
     # The caller handles the return code and takes care of the cleanup
-    log.error('Baseproduct registration failed')
-    log.error(error_message)
-    return registration_target, returncode
+    if not returncode:
+        # returncode is 0
+        log.debug('Baseproduct registration complete')
+    else:
+        # returncode is > 0
+        log.error('Baseproduct registration failed')
+
+    # Return in any case with the last server tried and its returncode
+    return registration_server, returncode
 
 
 # ----------------------------------------------------------------------------
@@ -587,14 +618,16 @@ def get_update_servers(region_smt_data, cfg):
     https_only = utils.https_only(cfg)
     for cnt, child in enumerate(region_smt_data, start=1):
         smt_server = smt.SMT(child, https_only)
-        region_smt_servers.append(smt_server)
-        # Write the available servers to cache as well
-        utils.store_smt_data(
-            os.path.join(
-                REGISTRATION_DATA_DIR, AVAILABLE_SMT_SERVER_DATA_FILE_NAME % cnt
-            ),
-            smt_server,
-        )
+        if smt_server not in region_smt_servers:
+            region_smt_servers.append(smt_server)
+            # Write the available servers to cache as well
+            utils.store_smt_data(
+                os.path.join(
+                    REGISTRATION_DATA_DIR,
+                    AVAILABLE_SMT_SERVER_DATA_FILE_NAME % cnt,
+                ),
+                smt_server,
+            )
 
     return region_smt_servers
 
@@ -812,7 +845,8 @@ def main(args):
 
     # The system is not yet registered, Figure out which server
     # is responsive and use it as registration target
-    registration_target = get_responding_update_server(region_smt_servers)
+    responding_smt_servers = get_responding_update_servers(region_smt_servers)
+    registration_target = responding_smt_servers[0]
 
     # Create location to store data if it does not exist
     utils.create_state_dir()
@@ -835,12 +869,11 @@ def main(args):
         log.error('No products installed on system')
         sys.exit(1)
 
-    if not utils.import_smt_cert(registration_target):
-        sys.exit(1)
-
     # Register the base product first
     registration_target, base_returncode = register_base_product(
-        registration_target, instance_data_filepath, args, region_smt_servers
+        instance_data_filepath,
+        args,
+        responding_smt_servers,
     )
     if base_returncode:
         # Without the base product no other product can be registered,
