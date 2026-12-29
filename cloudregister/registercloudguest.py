@@ -398,6 +398,7 @@ def register_base_product(instance_data_filepath, args, responding_smt_servers):
             utils.deregister_from_update_infrastructure()
             utils.deregister_from_SCC()
             utils.clean_hosts_file(failed_server.get_domain_name())
+            utils.clean_base_credentials()
             failed_server = None
 
         if not utils.import_smt_cert(smt_srv):
